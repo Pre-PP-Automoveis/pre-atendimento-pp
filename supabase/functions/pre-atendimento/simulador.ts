@@ -51,7 +51,7 @@ export async function simular(
       const lotes: Lote[] = [];
       try {
         const t = await rodarTurno({
-          cliente, modelo: loja.modelo, sistema, messages,
+          cliente, modelo: loja.modelo, esforco: loja.esforco, sistema, messages,
           aoPedirFotos: (carro) => { const r = pedirFotos(estoque, carro, jaEnviadas); if (r.lote) lotes.push(r.lote); return r.paraModelo; },
           validar: depois ? undefined : exigirConvite(historico, loja.endereco),
           aoEncaminhar: async (e) => {

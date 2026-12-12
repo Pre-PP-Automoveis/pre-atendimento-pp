@@ -6,7 +6,7 @@
 //   ambiente: OPENAI_API_KEY (gpt-4o-mini-transcribe) ou GEMINI_API_KEY. Sem chave, fica o aviso antigo.
 import Anthropic from "npm:@anthropic-ai/sdk";
 import { GRAPH, tokenDo } from "./whatsapp.ts";
-import { PRECOS } from "./conversa.ts";
+import { custoDaResposta } from "./conversa.ts";
 
 const LIMITE_FOTO = 4_500_000; // a Claude recusa imagem acima de ~5 MB em base64
 const LIMITE_AUDIO = 16_000_000; // teto do WhatsApp
@@ -54,8 +54,7 @@ export async function descreverFoto(cliente: Anthropic, modelo: string, bytes: U
   if (resp.stop_reason === "refusal") throw new Error("descrição da foto recusada pelo modelo");
   const texto = resp.content.filter((b): b is Anthropic.TextBlock => b.type === "text").map((b) => b.text).join(" ").trim();
   if (!texto) throw new Error("descrição da foto vazia");
-  const p = PRECOS[modelo] ?? PRECOS["claude-sonnet-5"];
-  return { texto, custo: resp.usage.input_tokens * p.in + resp.usage.output_tokens * p.out };
+  return { texto, custo: custoDaResposta(resp.model ?? modelo, resp.usage) };
 }
 
 const PEDIDO_TRANSCRICAO = "Transcreva este áudio de WhatsApp em português do Brasil, palavra por palavra, sem comentar, sem resumir e sem traduzir. Se não houver fala, responda só: [sem fala]";

@@ -12,6 +12,7 @@ import { foneLegivel, passouDoRobo, pessoaPedida, proximoVendedor, venceuPrazo }
 import { assinaturaValida, enviarAvisoVendedor, enviarImagem, enviarTexto, marcarLida, subirFoto } from "./whatsapp.ts";
 import { type AnexoFotos, BALDE_FOTOS, fotosJaEnviadas, type Lote, pedirFotos, rotuloFotos } from "./fotos.ts";
 import { ligarLoja } from "./ligacao.ts";
+import { PRECOS } from "./conversa.ts";
 import { abertura, aberturaCurta, notaDepoisDaPassagem, resumirParaConsultor, semONome, soConfirmacao, ondeContinua, despedidaPadrao, exigirConvite, notasDaConversa, polir, semAvisoRepetido, semLinks, visitaReal, type Encaminhamento, montarMensagens, type Resultado, rodarTurno } from "./conversa.ts";
 import { simular } from "./simulador.ts";
 import { chavePublica, enviarAvisos } from "./push.ts";
@@ -136,7 +137,7 @@ Deno.serve(async (req) => {
       : { error: true };
     if (negado) return new Response("forbidden", { status: 403 });
     let claude = "ok";
-    try { await anthropic().models.retrieve("claude-sonnet-5"); } catch (e) { claude = e instanceof Anthropic.APIError ? `erro ${e.status}` : "chave ausente"; }
+    try { await anthropic().models.retrieve("claude-sonnet-5-5"); } catch (e) { claude = e instanceof Anthropic.APIError ? `erro ${e.status}` : "chave ausente"; }
     const tem = (n: string) => !!Deno.env.get(n);
     return new Response(JSON.stringify({
       anthropic: claude,
@@ -201,6 +202,9 @@ Deno.serve(async (req) => {
     const pedido = await req.json().catch(() => ({}));
     const { data: loja } = await admin.from("pa_lojas").select("*").eq("slug", pedido.loja ?? "pp-automoveis").single();
     if (!loja) return new Response(JSON.stringify({ erro: "loja não encontrada" }), { status: 404 });
+    /* comparar modelos sem mexer na loja (12/12/2026): o pedido pode trazer outro modelo, só da lista conhecida */
+    if (typeof pedido.modelo === "string" && PRECOS[pedido.modelo]) loja.modelo = pedido.modelo;
+    if (["low", "medium", "high"].includes(pedido.esforco)) loja.esforco = pedido.esforco;
     loja.equipe = await nomesDaEquipe(loja.id);
     /* sem estoque no pedido, usa o estoque real da loja */
     const { data: frota } = pedido.estoque ? { data: null } : await admin.from("pa_veiculos").select("*").eq("loja_id", loja.id).order("titulo");

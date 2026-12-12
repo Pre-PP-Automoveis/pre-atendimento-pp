@@ -3,11 +3,23 @@
 // o que o simulador mostra é o que o lead vai receber.
 import Anthropic from "npm:@anthropic-ai/sdk";
 
-/* USD por token. Cache de 1 hora: escrita a 2x, leitura a 0,1x da entrada. */
-export const PRECOS: Record<string, { in: number; out: number }> = {
-  "claude-sonnet-5": { in: 2 / 1_000_000, out: 10 / 1_000_000 },
-  "claude-haiku-4-5": { in: 1 / 1_000_000, out: 5 / 1_000_000 },
+/* USD por token: entrada, saída e leitura de cache (cache de 1 hora: escrita a 2x a entrada).
+   No Sonnet 5.5 a leitura de cache sai pela metade da do Sonnet 5 (12/12/2026). */
+const M = 1_000_000;
+export const PRECOS: Record<string, { in: number; out: number; cache: number }> = {
+  "claude-sonnet-5-5": { in: 2 / M, out: 10 / M, cache: 0.1 / M },
+  "claude-sonnet-5": { in: 2 / M, out: 10 / M, cache: 0.2 / M },
+  "claude-haiku-5-5": { in: 0.1 / M, out: 0.5 / M, cache: 0.01 / M },
+  "claude-haiku-4-5": { in: 1 / M, out: 5 / M, cache: 0.1 / M },
 };
+/* esforço padrão por modelo: os níveis do Sonnet 5.5 foram recalibrados e não equivalem aos do Sonnet 5 */
+export const ESFORCO: Record<string, "low" | "medium" | "high"> = { "claude-sonnet-5": "low", "claude-sonnet-5-5": "low" };
+
+/* custo de uma resposta pelo modelo que de fato respondeu (resp.model) */
+export function custoDaResposta(modelo: string, u: Anthropic.Usage) {
+  const p = PRECOS[modelo] ?? PRECOS["claude-sonnet-5"];
+  return u.input_tokens * p.in + u.output_tokens * p.out + (u.cache_creation_input_tokens ?? 0) * p.in * 2 + (u.cache_read_input_tokens ?? 0) * p.cache;
+}
 
 /* a única ação que o robô toma no mundo */
 export const ENCAMINHAR: Anthropic.Tool = {
@@ -55,7 +67,8 @@ export const ondeContinua = (numeroAtendimento?: string | null) =>
   numeroAtendimento ? `pelo WhatsApp da loja, ${numeroAtendimento}` : "por aqui mesmo";
 
 /* Resumo para o consultor quando a triagem não terminou (tempo esgotado): o painel mostrava "ver na conversa" mesmo com
-   o cliente tendo dito carro, valor e troca (fim de semana de 24 e 25/10/2026). Uma chamada curta, com a ferramenta forçada. */
+   o cliente tendo dito carro, valor e troca (fim de semana de 24 e 25/10/2026). Uma chamada curta, com saída em JSON no
+   formato do encaminhamento (12/12/2026: o Sonnet 5.5 recusa ferramenta forçada; a saída estruturada vale nos dois). */
 export async function resumirParaConsultor(cliente: Anthropic, modelo: string, historico: Msg[]): Promise<Partial<Encaminhamento> | null> {
   const conversa = historico.filter((m) => m.autor === "lead" || m.autor === "robo")
     .map((m) => `${m.autor === "lead" ? "Cliente" : "Bia"}: ${m.texto}`).join("\n");
@@ -63,11 +76,14 @@ export async function resumirParaConsultor(cliente: Anthropic, modelo: string, h
   const resp = await cliente.messages.create({
     model: modelo, max_tokens: 1024,
     system: "Você resume para o consultor de uma loja de carros o que o cliente disse numa conversa de pré-atendimento que não terminou. Use só o que o cliente disse ou confirmou; o que ele não disse fica como \"não perguntado\" ou \"não respondeu\". Sem travessão.",
-    tools: [ENCAMINHAR], tool_choice: { type: "tool", name: ENCAMINHAR.name },
+    ...(modelo.startsWith("claude-haiku-4") ? {} : { output_config: { effort: "low" as const, format: { type: "json_schema" as const, schema: ENCAMINHAR.input_schema } } }),
+    ...(modelo.startsWith("claude-haiku-4") ? { tools: [ENCAMINHAR], tool_choice: { type: "tool" as const, name: ENCAMINHAR.name } } : {}),
     messages: [{ role: "user", content: `<conversa>\n${conversa}\n</conversa>\nPreencha o resumo para o consultor.` }],
-  });
+  } as Anthropic.MessageCreateParamsNonStreaming);
   const uso = resp.content.find((b): b is Anthropic.ToolUseBlock => b.type === "tool_use");
-  return uso ? uso.input as Encaminhamento : null;
+  if (uso) return uso.input as Encaminhamento;
+  const texto = resp.content.filter((b): b is Anthropic.TextBlock => b.type === "text").map((b) => b.text).join("").trim();
+  try { return texto ? JSON.parse(texto) as Encaminhamento : null; } catch { return null; }
 }
 
 /* tudo o que o cliente escreveu desde a última resposta da Bia é só confirmação ou agradecimento */
@@ -126,9 +142,18 @@ export const seCorrigiu = (texto: string) =>
 export const REESCREVER = "[aviso interno, não é mensagem da pessoa: a sua mensagem acima se corrigiu no meio e não foi enviada. " +
   "Confira a ficha e escreva de novo a resposta inteira, já certa, sem corrigir a si mesma, sem reticências e sem citar carro que não está na ficha.]";
 
+/* Toda chamada de ferramenta precisa de um tool_result na mensagem seguinte, senão a API devolve 400. No teste de 12/12/2026
+   o Sonnet 5.5 fez duas chamadas na mesma resposta e só uma tinha resultado: a que sobrar recebe "já tratada". */
+function completarResultados(chamadas: Anthropic.ToolUseBlock[], resultados: Anthropic.ToolResultBlockParam[]) {
+  const feitos = new Set(resultados.map((r) => r.tool_use_id));
+  return [...resultados, ...chamadas.filter((c) => !feitos.has(c.id)).map((c) => ({ type: "tool_result" as const, tool_use_id: c.id, content: "Chamada repetida nesta resposta: já foi tratada pela primeira." }))];
+}
+
 /* aoEncaminhar devolve null quando a conversa já não é do robô (o time ou o cron levaram): o turno para ali */
 export async function rodarTurno(p: {
   cliente: Anthropic; modelo: string; sistema: string; messages: Anthropic.MessageParam[];
+  /* esforço do raciocínio; sem ele, o padrão do modelo em ESFORCO */
+  esforco?: "low" | "medium" | "high";
   aoEncaminhar: (e: Encaminhamento) => Promise<Resultado | null>;
   /* com ele, a Bia pode mandar fotos; devolve o que o modelo lê (fotos separadas, ou por que não) */
   aoPedirFotos?: (carro: string) => Promise<string> | string;
@@ -141,7 +166,6 @@ export async function rodarTurno(p: {
      no primeiro áudio, 23/11/2026). O encaminhamento fica para a próxima mensagem ou para o prazo de 15 minutos. */
   let soTexto = false;
   let reescreveu = false;
-  const precos = PRECOS[p.modelo] ?? PRECOS["claude-sonnet-5"];
   const t: Turno = { textos: [], custo: 0, fotos: 0, encaminhado: null, encaminhamento: null, interrompido: false };
   const ferramentas = p.aoPedirFotos ? [ENCAMINHAR, ENVIAR_FOTOS] : [ENCAMINHAR];
   for (let volta = 0; volta < 4; volta++) {
@@ -149,15 +173,13 @@ export async function rodarTurno(p: {
       model: p.modelo,
       max_tokens: 2048,
       /* triagem de roteiro fechado: esforço baixo responde rápido e custa menos. Haiku 4.5 não aceita effort. */
-      ...(p.modelo.startsWith("claude-haiku") ? {} : { output_config: { effort: "low" as const } }),
+      ...(p.modelo.startsWith("claude-haiku") ? {} : { output_config: { effort: p.esforco ?? ESFORCO[p.modelo] ?? "low" } }),
       system: [{ type: "text", text: p.sistema, cache_control: { type: "ephemeral", ttl: "1h" } }],
       tools: ferramentas,
       ...(soTexto ? { tool_choice: { type: "none" as const } } : {}),
       messages: p.messages,
     });
-    const u = resp.usage;
-    t.custo += u.input_tokens * precos.in + u.output_tokens * precos.out +
-      (u.cache_creation_input_tokens ?? 0) * precos.in * 2 + (u.cache_read_input_tokens ?? 0) * precos.in * 0.1;
+    t.custo += custoDaResposta(resp.model ?? p.modelo, resp.usage);
     if (resp.stop_reason === "refusal") throw new Error("resposta recusada pelo modelo");
 
     for (const b of resp.content) if (b.type === "text" && b.text.trim()) t.textos.push(b.text.trim());
@@ -185,7 +207,7 @@ export async function rodarTurno(p: {
     const chamada = chamadas.find((c) => c.name === ENCAMINHAR.name);
     if (!chamada) {
       p.messages.push({ role: "assistant", content: resp.content.filter((b) => b.type !== "text") });
-      p.messages.push({ role: "user", content: deFotos });
+      p.messages.push({ role: "user", content: completarResultados(chamadas, deFotos) });
       t.textos.length = 0;
       continue;
     }
@@ -198,7 +220,7 @@ export async function rodarTurno(p: {
       /* o texto da tentativa recusada não chega à pessoa: sai também do histórico, senão a Bia acha que já respondeu
          (o preço do carro) e manda só o convite */
       p.messages.push({ role: "assistant", content: resp.content.filter((b) => b.type !== "text") });
-      p.messages.push({ role: "user", content: [...deFotos, { type: "tool_result", tool_use_id: chamada.id, is_error: true, content: objecao }] });
+      p.messages.push({ role: "user", content: completarResultados(chamadas, [...deFotos, { type: "tool_result", tool_use_id: chamada.id, is_error: true, content: objecao }]) });
       t.textos.length = 0;
       continue;
     }
@@ -206,7 +228,7 @@ export async function rodarTurno(p: {
     if (!resultado) { t.interrompido = true; return t; }
     t.encaminhado = resultado; t.encaminhamento = e;
     p.messages.push({ role: "assistant", content: resp.content });
-    p.messages.push({ role: "user", content: [...deFotos, { type: "tool_result", tool_use_id: chamada.id, is_error: !resultado.ok, content: resultadoParaModelo(resultado) }] });
+    p.messages.push({ role: "user", content: completarResultados(chamadas, [...deFotos, { type: "tool_result", tool_use_id: chamada.id, is_error: !resultado.ok, content: resultadoParaModelo(resultado) }]) });
     t.textos.length = 0; // o que veio antes da chamada era preâmbulo; vale a despedida
   }
   return t;
