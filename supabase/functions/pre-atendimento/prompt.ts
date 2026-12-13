@@ -106,7 +106,7 @@ export type CarroDoAnuncio = { rotulo: string; modelo: string; geracao: string |
 export function lerCarrosDoAnuncio(texto: string | null | undefined): CarroDoAnuncio[] {
   const carros: CarroDoAnuncio[] = [];
   /* uma linha ou uma frase por carro: o texto guardado na conversa vem numa linha só ("... gerações diferentes. Gol G5 2012, branco. Gol G6 2017, vermelho...") */
-  for (const linha of (texto ?? "").split(/\n+|(?<=[.!?:])\s+/)) {
+  for (const linha of (typeof texto === "string" ? texto : "").split(/\n+|(?<=[.!?:])\s+/)) {
     const m = linha.match(/^\s*([A-Za-zÀ-ÿ][^\n]{0,60}?)[\s,]+((?:19|20)\d\d)(?:\/((?:19|20)\d\d))?\b/);
     if (!m || /%|#|r\$/i.test(m[1])) continue;
     const palavras = norm(m[1]).replace(/[(),.]/g, " ").split(/\s+/).filter(Boolean);

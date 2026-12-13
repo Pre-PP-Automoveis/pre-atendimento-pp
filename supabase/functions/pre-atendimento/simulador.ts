@@ -12,6 +12,8 @@ export type Cenario = {
   agora?: string;               // ISO; padrão: agora
   canal?: string;               // origem lida do link ou do anúncio
   veiculo_texto?: string | null; // o que o link do portal diz do carro
+  /* conversa real copiada do banco: o mesmo origem_detalhe gravado no início (texto do anúncio pago em referral.body) */
+  origem_detalhe?: { veiculo_texto?: string | null; referral?: { body?: string | null } | null } | null;
   ficha_id?: string | null;     // carro do estoque amarrado ao anúncio
   ficha_busca?: string | null;  // ou um trecho do título, para cenários escritos sem saber o id
   lead_nome?: string | null;    // nome do perfil do WhatsApp do lead
@@ -38,7 +40,11 @@ export async function simular(
     let custo = 0, encaminhamento: Encaminhamento | null = null, erro: string | null = null;
     const jaEnviadas = new Map<string, number>();
     /* mesma conferência do real: carros do anúncio pago que já saíram do estoque */
-    const textoAnuncio = c.canal === "Tráfego Pago" && !ficha ? c.veiculo_texto ?? null : null;
+    /* lê como o real (index.ts): o anúncio pago vem em origem_detalhe.referral.body. Cenários antigos traziam o
+       origem_detalhe inteiro em veiculo_texto; aceita os dois e nunca passa objeto adiante como texto */
+    const det = c.origem_detalhe ?? (c.veiculo_texto && typeof c.veiculo_texto === "object" ? c.veiculo_texto as Cenario["origem_detalhe"] : null);
+    const veiculoTexto = det ? det.veiculo_texto ?? null : (typeof c.veiculo_texto === "string" ? c.veiculo_texto : null);
+    const textoAnuncio = c.canal === "Tráfego Pago" && !ficha ? det?.referral?.body ?? veiculoTexto : null;
     const vendidos = textoAnuncio ? conferirAnuncio(textoAnuncio, estoque).vendidos : [];
     for (const [i, msg] of c.mensagens.entries()) {
       historico.push({ autor: "lead", texto: msg });
@@ -46,7 +52,7 @@ export async function simular(
       const horario = situacaoHorario(loja.horario ?? {}, quando, loja);
       const messages = montarMensagens(historico, contextoTurno({
         agora: agoraSP(quando), horario: horario.texto, canal: c.canal ?? "Não identificado",
-        veiculoAnuncio: c.veiculo_texto ?? null, ficha, primeiroTurno: i === 0, nome: c.lead_nome ?? null,
+        veiculoAnuncio: veiculoTexto, ficha, primeiroTurno: i === 0, nome: c.lead_nome ?? null,
         notas: [...notasDaConversa(historico, loja.endereco, (c.lead_nome ?? "").trim().split(/\s+/)[0] || null), ...[notaDeCor(historico, estoque)].filter((n): n is string => !!n),
           ...[notaDoAnuncio(textoAnuncio, estoque)].filter((n): n is string => !!n),
           ...(depois ? [notaDepoisDaPassagem(false)] : [])],
