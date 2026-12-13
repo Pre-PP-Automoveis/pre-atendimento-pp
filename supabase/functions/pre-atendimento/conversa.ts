@@ -18,7 +18,13 @@ export const ESFORCO: Record<string, "low" | "medium" | "high"> = { "claude-sonn
 /* custo de uma resposta pelo modelo que de fato respondeu (resp.model) */
 export function custoDaResposta(modelo: string, u: Anthropic.Usage) {
   const p = PRECOS[modelo] ?? PRECOS["claude-sonnet-5"];
-  return u.input_tokens * p.in + u.output_tokens * p.out + (u.cache_creation_input_tokens ?? 0) * p.in * 2 + (u.cache_read_input_tokens ?? 0) * p.cache;
+  /* gravação de cache: 1 h custa 2x a entrada (as instruções e o estoque), 5 min custa 1,25x (o histórico, desde 13/12/2026).
+     Sem o detalhe por prazo, conta tudo como 1 h, o caso mais caro. */
+  const total = u.cache_creation_input_tokens ?? 0;
+  const det = (u as { cache_creation?: { ephemeral_1h_input_tokens?: number; ephemeral_5m_input_tokens?: number } | null }).cache_creation;
+  const umaHora = det ? det.ephemeral_1h_input_tokens ?? 0 : total;
+  const cincoMin = det ? det.ephemeral_5m_input_tokens ?? Math.max(0, total - umaHora) : 0;
+  return u.input_tokens * p.in + u.output_tokens * p.out + umaHora * p.in * 2 + cincoMin * p.in * 1.25 + (u.cache_read_input_tokens ?? 0) * p.cache;
 }
 
 /* a única ação que o robô toma no mundo */
@@ -115,7 +121,9 @@ export function montarMensagens(historico: { autor: string; texto: string }[], c
   }
   const ultimo = messages[messages.length - 1];
   if (ultimo?.role !== "user") return null;
-  ultimo.content = [{ type: "text", text: ultimo.content as string }, { type: "text", text: contexto }];
+  /* cache do histórico (13/12/2026): o contexto do turno muda a cada mensagem e não fica gravado, então a marcação vai no
+     texto do lead logo antes dele. Na mensagem seguinte, tudo até ali é lido do cache em vez de pago inteiro. */
+  ultimo.content = [{ type: "text", text: ultimo.content as string, cache_control: { type: "ephemeral" } }, { type: "text", text: contexto }];
   return messages;
 }
 
@@ -196,6 +204,13 @@ export const notaVisitaProposta = "Você propôs à pessoa dois horários para v
   "Se ela aceitou sem dizer qual dos dois, pergunte qual fica melhor. Não diga \"te espero\" nem \"combinado\". Se ela não puder ou não quiser vir, anote isso no campo visita.";
 export const DIAS_DA_SEMANA = DIAS_SEM;
 
+/* o que a Bia lê quando a resposta foi cortada no limite de tokens: não é da pessoa e não chega a ela */
+/* o polimento apagou a primeira resposta inteira: sem isto nem a abertura saía, e a pessoa ficava sem nada */
+export const PERGUNTA_INICIAL = "Qual carro chamou a sua atenção, ou que tipo de carro você procura?";
+export const COBRAR_ENCAMINHAMENTO = "[aviso interno, não é mensagem da pessoa: a sua resposta acima não foi enviada. O convite com o endereço " +
+  "já foi feito, então agora chame encaminhar_ao_vendedor com o resumo. A despedida que você escrever depois é a mensagem que a pessoa " +
+  "recebe: se ela perguntou algo, responda nela, curta. Não fale deste aviso.]";
+export const CORTADA = "[aviso interno, não é mensagem da pessoa: a sua resposta acima foi cortada por ficar longa demais e não foi enviada. Escreva de novo a resposta inteira, curta, de uma a três frases.]";
 /* o que a Bia lê quando a mensagem se corrigiu no meio: não é da pessoa e não chega a ela */
 export const REESCREVER = "[aviso interno, não é mensagem da pessoa: a sua mensagem acima se corrigiu no meio e não foi enviada. " +
   "Confira a ficha e escreva de novo a resposta inteira, já certa, sem corrigir a si mesma, sem reticências e sem citar carro que não está na ficha.]";
@@ -219,6 +234,8 @@ export async function rodarTurno(p: {
   validar?: (e: Encaminhamento) => string | null;
   /* confere o texto final; devolve a instrução para reescrever (uma vez por turno), ou null se o texto pode sair */
   conferir?: (texto: string) => string | null;
+  /* depois do convite com o endereço: se o turno terminar sem encaminhamento, a Bia é cobrada uma vez e encaminha */
+  cobrarEncaminhamento?: boolean;
 }): Promise<Turno> {
   let recusas = 0;
   /* depois de uma recusa (ainda falta o convite), a próxima resposta sai sem a ferramenta: a Bia tem de responder a pessoa.
@@ -226,6 +243,7 @@ export async function rodarTurno(p: {
      no primeiro áudio, 23/11/2026). O encaminhamento fica para a próxima mensagem ou para o prazo de 15 minutos. */
   let soTexto = false;
   let reescreveu = false;
+  let cobrou = false;
   const t: Turno = { textos: [], custo: 0, fotos: 0, encaminhado: null, encaminhamento: null, interrompido: false };
   const ferramentas = p.aoPedirFotos ? [ENCAMINHAR, ENVIAR_FOTOS] : [ENCAMINHAR];
   for (let volta = 0; volta < 4; volta++) {
@@ -248,12 +266,25 @@ export async function rodarTurno(p: {
       /* a Bia se corrigiu no meio da mensagem ("o G6 2017 vermelho... Na verdade esse é o Gol 2022"): a mensagem não sai,
          e ela escreve de novo, já certa (quatro casos de 17 a 24/11/2026). Uma vez só por turno. */
       const final = t.textos.join("\n");
-      const instrucao = reescreveu || !final ? null : seCorrigiu(final) ? REESCREVER : p.conferir?.(final) ?? null;
+      /* resposta cortada no limite de tokens (raro: pensamento longo): não sai pela metade, ela escreve de novo, curta */
+      const cortada = resp.stop_reason === "max_tokens";
+      const instrucao = reescreveu || (!final && !cortada) ? null : cortada ? CORTADA : seCorrigiu(final) ? REESCREVER : p.conferir?.(final) ?? null;
       if (instrucao) {
         reescreveu = true;
         soTexto = true;
-        p.messages.push({ role: "assistant", content: resp.content.filter((b) => b.type === "text") });
+        const ditos = resp.content.filter((b) => b.type === "text" && b.text.trim());
+        p.messages.push({ role: "assistant", content: ditos.length ? ditos : [{ type: "text", text: "(resposta cortada)" }] });
         p.messages.push({ role: "user", content: [{ type: "text", text: instrucao }] });
+        t.textos.length = 0;
+        continue;
+      }
+      /* o convite já saiu e a pessoa respondeu ("obrigado", "ok", "me avisa se entrar"), mas a Bia seguiu conversando:
+         nas conversas reais o lead só chegava ao consultor pelo prazo de 15 minutos, ou nunca (13/12/2026) */
+      if (p.cobrarEncaminhamento && !cobrou && !t.encaminhado && final) {
+        cobrou = true;
+        soTexto = false;
+        p.messages.push({ role: "assistant", content: resp.content.filter((b) => b.type === "text" && b.text.trim()) });
+        p.messages.push({ role: "user", content: [{ type: "text", text: COBRAR_ENCAMINHAMENTO }] });
         t.textos.length = 0;
         continue;
       }
@@ -378,6 +409,20 @@ export function notasDaConversa(historico: Msg[], endereco: string | null, prime
   return notas;
 }
 
+/* o convite com o endereço já saiu e a pessoa escreveu de novo: é a hora de passar ao consultor. Sem esta nota a Bia
+   respondia "obrigado" e "ok" com mais conversa (ou insistia na triagem) e o lead só chegava ao consultor pelo prazo de
+   15 minutos, ou nunca: 9 dos 100 casos reais avaliados em 13/12/2026 (Juiz Opus, nao_encaminhou alta) */
+export function notaDepoisDoConvite(historico: Msg[], endereco: string | null) {
+  const rua = (endereco ?? "").split(",")[0];
+  if (!rua) return null;
+  const i = historico.findIndex((m) => m.autor === "robo" && m.texto.includes(rua));
+  if (i < 0 || !historico.slice(i + 1).some((m) => m.autor === "lead")) return null;
+  return "Você já fez o convite com o endereço e a pessoa respondeu. Nesta resposta, chame encaminhar_ao_vendedor com o resumo " +
+    "(motivo qualificado, ou o que couber), mesmo que falte troca ou pagamento: não insista na triagem. Se ela fez uma pergunta " +
+    "sobre o carro, a loja ou as fotos, responda a pergunta e encaminhe na mesma resposta; a despedida depois do encaminhamento " +
+    "é a mensagem que ela recebe, então a resposta vai nela. Se ela pediu para ser avisada de um carro, quem avisa é o consultor depois do encaminhamento.";
+}
+
 /* o resumo ao consultor não pode dizer "convidado" se o endereço nunca foi enviado */
 export function visitaReal(visita: string, historico: Msg[], endereco: string | null) {
   const rua = (endereco ?? "").split(",")[0];
@@ -403,9 +448,13 @@ export function semFrasesFeitas(texto: string, ofertaPedida = false) {
   /* bastidor nunca chega ao cliente, nem quando é o que sobra: o resto é acabamento e volta se apagar tudo */
   const frases = texto.split(/(?<=[.!?])\s+/)
     /* comentário sobre o anúncio: frase afirmativa sai inteira; na pergunta, sai só o trecho e fica a pergunta */
-    .map((f) => !/an[uú]ncio[^.?!]*\b(geral|institucional|n[aã]o (fala|mostra|cita|traz))/i.test(f) ? f
-      : !f.trim().endsWith("?") ? ""
-      : f.replace(/(o|esse|este) an[uú]ncio[^,.?!:]*\b(geral|institucional|n[aã]o (fala|mostra|cita|traz))[^,.?!:]*[,:]?\s*(ent[aã]o\s*)?/i, "").trim())
+    /* pedido terminado em ponto também fica ("O anúncio é geral, então me conta qual carro... (modelo, faixa de valor)."):
+       a frase saía inteira e a primeira resposta ficava vazia, sem nem a abertura (13/12/2026) */
+    .map((f) => {
+      if (!/an[uú]ncio[^.?!]*\b(geral|institucional|n[aã]o (fala|mostra|cita|traz))/i.test(f)) return f;
+      const resto = f.replace(/(o|esse|este) an[uú]ncio[^,.?!:]*\b(geral|institucional|n[aã]o (fala|mostra|cita|traz))[^,.?!:]*[,:]?\s*(ent[aã]o\s*)?/i, "").trim();
+      return f.trim().endsWith("?") || /\b(me (conta|conte|diz|diga|fala|fale)|qual|quais|que tipo)\b/i.test(resto) ? resto : "";
+    })
     /* "não tem fotos cadastradas aqui comigo, mas o consultor..." (23/11/2026): cadastro é bastidor, fica só o consultor */
     .map((f) => f.replace(/^.*\bn[aã]o (tem|tenho|temos) (as )?(fotos?|imagens?)( dele| dela| desse| dessa)?( cadastrad[ao]s?)?( aqui( comigo)?)?[^,.!?]*,?\s*(mas\s+)?/i, "")
       .replace(/\b(mandar|enviar) (as |mais )?imagens\b/i, "$1 as fotos"))
@@ -478,8 +527,10 @@ export function semMencaoDeRobo(texto: string, historico: Msg[]) {
   if (PERGUNTOU_SE_E_ROBO.test(ultimaDoLead.replace(/\[[^\]]*\]/g, ""))) return texto;
   const frases = texto.split(/(?<=[.!?])\s+/);
   /* fronteira com \p{L}: o \b do JavaScript não enxerga "ô" como letra e deixava "robô" passar.
-     "Automático" só conta falando do atendimento: "Spin automática" é o câmbio (cortava a frase do carro, 23/10/2026) */
-  const limpas = frases.filter((f) => !/(?<!\p{L})rob[oô](?!\p{L})|intelig[eê]ncia artificial|(?<!\p{L})IA(?!\p{L})|assistente virtual|([Aa]tendimento|[Tt]riagem|[Rr]esposta|[Mm]ensagem|forma|[Ss]ou|[ÉéEe]|feit[oa])\s+(\p{L}+\s+)?autom[aá]tic[oa]|(?<!\p{L})sistema(?!\p{L})/u.test(f));
+     "Automático" só conta falando do atendimento: "Spin automática" é o câmbio (cortava a frase do carro, 23/10/2026).
+     O "é/e" solto saiu em 13/12/2026: "e câmbio automático" casava e a frase do carro automático sumia (Strada do anúncio
+     das picapes, 4 de 100 conversas); "isso é automático" e "aqui é automático" continuam saindo. */
+  const limpas = frases.filter((f) => !/(?<!\p{L})rob[oô](?!\p{L})|intelig[eê]ncia artificial|(?<!\p{L})IA(?!\p{L})|assistente virtual|([Aa]tendimento|[Tt]riagem|[Rr]esposta|[Mm]ensagem|forma|[Ss]ou|[Ii]sso [ée]|[Aa]qui [ée]|feit[oa])\s+(?!c[aâ]mbio\s)(\p{L}+\s+)?autom[aá]tic[oa]|(?<!\p{L})sistema(?!\p{L})/u.test(f));
   return (limpas.length ? limpas : frases).join(" ").trim();
 }
 

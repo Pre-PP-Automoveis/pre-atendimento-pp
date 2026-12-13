@@ -14,7 +14,7 @@ import { assinaturaValida, enviarAvisoVendedor, enviarImagem, enviarTexto, marca
 import { type AnexoFotos, BALDE_FOTOS, fotosJaEnviadas, type Lote, pedirFotos, rotuloFotos } from "./fotos.ts";
 import { ligarLoja } from "./ligacao.ts";
 import { PRECOS } from "./conversa.ts";
-import { abertura, aberturaCurta, horariosDeVisita, MARCA_VISITA, mensagemDeVisita, nomeDeGente, notaVisitaProposta, podeProporVisita, reescreverVendido, notaDepoisDaPassagem, resumirParaConsultor, semONome, soConfirmacao, ondeContinua, despedidaPadrao, exigirConvite, notasDaConversa, polir, semAvisoRepetido, semLinks, visitaReal, type Encaminhamento, montarMensagens, type Resultado, rodarTurno } from "./conversa.ts";
+import { abertura, aberturaCurta, horariosDeVisita, MARCA_VISITA, mensagemDeVisita, nomeDeGente, notaVisitaProposta, podeProporVisita, reescreverVendido, notaDepoisDaPassagem, resumirParaConsultor, semONome, soConfirmacao, ondeContinua, despedidaPadrao, exigirConvite, notaDepoisDoConvite, PERGUNTA_INICIAL, notasDaConversa, polir, semAvisoRepetido, semLinks, visitaReal, type Encaminhamento, montarMensagens, type Resultado, rodarTurno } from "./conversa.ts";
 import { simular } from "./simulador.ts";
 import { chavePublica, enviarAvisos } from "./push.ts";
 import { descreverFoto, servicoDeAudio, textoDaMidia, transcreverAudio } from "./midia.ts";
@@ -27,7 +27,9 @@ declare const EdgeRuntime: { waitUntil(p: Promise<unknown>): void };
 const admin = createClient(Deno.env.get("SUPABASE_URL")!, Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!, { auth: { persistSession: false } });
 /* criado na primeira conversa: sem a chave gravada, o cron e a verificação da Meta continuam de pé */
 let _anthropic: Anthropic | null = null;
-const anthropic = () => (_anthropic ??= new Anthropic({ apiKey: Deno.env.get("ANTHROPIC_API_KEY") }));
+/* 40 s por tentativa e 2 novas tentativas (429, 529, 5xx e rede, com espera crescente) cabem nos 150 s da função;
+   sem isso o padrão do SDK espera até 10 min e a função cai antes da contingência mandar a mensagem ao lead */
+const anthropic = () => (_anthropic ??= new Anthropic({ apiKey: Deno.env.get("ANTHROPIC_API_KEY"), timeout: 40_000, maxRetries: 2 }));
 /* dois apps podem mandar aviso para cá: o da Moza (Tech Provider, em análise na Meta) e o app próprio da loja, criado na
    conta empresarial dela, que não precisa de análise porque só mexe no número da própria empresa (14/10/2026) */
 const APP_SECRETS = [Deno.env.get("WHATSAPP_APP_SECRET"), Deno.env.get("PP_WHATSAPP_APP_SECRET")].filter((s): s is string => !!s);
@@ -469,7 +471,7 @@ async function responder(loja: Linha, conversaId: string, depoisDaPassagem = fal
     veiculoAnuncio: conversa.origem_detalhe?.veiculo_texto ?? null, ficha, primeiroTurno, nome: conversa.lead_nome,
     notas: [...notasDaConversa(historico ?? [], loja.endereco, primeiroNome(conversa.lead_nome) || null), ...[notaDeCor(historico ?? [], veiculos)].filter((n): n is string => !!n),
       ...[notaDoAnuncio(textoAnuncio, veiculos)].filter((n): n is string => !!n),
-      ...(depoisDaPassagem ? [notaDepoisDaPassagem(conversa.estado === "fila")] : []),
+      ...(depoisDaPassagem ? [notaDepoisDaPassagem(conversa.estado === "fila")] : [notaDepoisDoConvite(historico ?? [], loja.endereco)].filter((n): n is string => !!n)),
       ...(depoisDaPassagem && ultimaDaBia.includes(MARCA_VISITA) ? [notaVisitaProposta] : [])],
   }));
   if (!messages) return;
@@ -485,6 +487,7 @@ async function responder(loja: Linha, conversaId: string, depoisDaPassagem = fal
     const turno = await rodarTurno({
       cliente: anthropic(), modelo: loja.modelo, sistema: promptSistema({ ...loja, equipe } as Loja, veiculos), messages,
       validar: depoisDaPassagem ? undefined : exigirConvite(historico ?? [], loja.endereco),
+      cobrarEncaminhamento: !depoisDaPassagem && !!notaDepoisDoConvite(historico ?? [], loja.endereco),
       conferir: vendidos.length ? (t) => citaVendido(t, vendidos) ? reescreverVendido(vendidos.map((v) => v.rotulo)) : null : undefined,
       aoPedirFotos: (carro) => {
         const r = pedirFotos(veiculos, carro, jaEnviadas);
@@ -517,8 +520,8 @@ async function responder(loja: Linha, conversaId: string, depoisDaPassagem = fal
       troca: "não perguntado", pagamento: "não perguntado", visita: "não perguntado", pendencias: "nenhuma",
       resumo: "O robô ficou indisponível no meio do atendimento; retome a conversa do começo." });
     textos = [encaminhado.fila
-      ? `Recebi sua mensagem. Um consultor continua a conversa ${ondeContinua(loja.numero_atendimento)} assim que a loja abrir${encaminhado.abre ? `, ${encaminhado.abre}` : ""}.`
-      : `Recebi sua mensagem. Um consultor continua a conversa ${ondeContinua(loja.numero_atendimento)} em instantes.`];
+      ? `Recebemos sua mensagem. Um consultor continua a conversa ${ondeContinua(loja.numero_atendimento)} assim que a loja abrir${encaminhado.abre ? `, ${encaminhado.abre}` : ""}.`
+      : `Recebemos sua mensagem. Um consultor continua a conversa ${ondeContinua(loja.numero_atendimento)} em instantes.`];
   }
 
   if (!textos.length && encaminhado) textos.push(despedidaPadrao(encaminhado));
@@ -532,7 +535,8 @@ async function responder(loja: Linha, conversaId: string, depoisDaPassagem = fal
   /* nenhum link sai para o cliente: as fotos vão como imagem */
   texto = semLinks(texto);
   if (!texto && encaminhado) texto = despedidaPadrao(encaminhado);
-  if (!texto) return;
+  if (!texto && primeiroTurno) texto = PERGUNTA_INICIAL;
+  if (!texto) { await registrarErro("texto vazio", "o polimento apagou a resposta inteira", loja.id, conversaId); return; }
   if (!encaminhado && (await ultimaDoLeadId()) !== respondendo) return;
   if (primeiroTurno) {
     const ultimaDoLead = [...(historico ?? [])].reverse().find((m) => m.autor === "lead")?.texto ?? "";
