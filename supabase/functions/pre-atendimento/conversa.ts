@@ -584,7 +584,8 @@ export const polir = (texto: string, historico: Msg[], encaminhado: boolean, nom
   const links: string[] = [];
   texto = texto.replace(/https?:\/\/[^\s<>"]+/g, (u) => `⟦L${links.push(u.replace(/[.,;:!?)]+$/, "")) - 1}⟧`);
   const pronto = polirSemLinks(texto, historico, encaminhado, nome);
-  return links.length ? pronto.replace(/\s*⟦L(\d+)⟧/g, (_, i) => `\n${links[Number(i)]}`).trim() : pronto;
+  /* o link vai numa linha só dele, e o texto que vinha depois começa na linha seguinte */
+  return links.length ? pronto.replace(/\s*⟦L(\d+)⟧[ \t]*/g, (_, i) => `\n${links[Number(i)]}\n`).replace(/\n{3,}/g, "\n\n").trim() : pronto;
 };
 
 const polirSemLinks = (texto: string, historico: Msg[], encaminhado: boolean, nome?: string | null) => {
@@ -600,11 +601,16 @@ const polirSemLinks = (texto: string, historico: Msg[], encaminhado: boolean, no
 };
 
 /* Nenhum link sai para o cliente (Kauan, 24/11/2026): as fotos vão como imagem. Link que o modelo escrever sai do texto, e
-   a frase que o apresentava vira "o consultor te manda". O rótulo "[8 fotos do ... enviadas]" do histórico também não sai. */
-export function semLinks(texto: string) {
+   a frase que o apresentava vira "o consultor te manda". O rótulo "[8 fotos do ... enviadas]" do histórico também não sai.
+   Exceção (13/12/2026): o site da loja cadastrado em pa_lojas.site, que a Bia manda quando pedem catálogo. */
+const dominio = (u: string) => u.replace(/^(https?:\/\/)?(www\.)?/i, "").split(/[/?#]/)[0].toLowerCase();
+export function semLinks(texto: string, site?: string | null) {
   let tirou = false;
   texto = texto.split("\n").filter((l) => !/^\s*\[[^\]]*\bfotos? do\b[^\]]*\]\s*$/i.test(l)).join("\n").trim();
-  const t = texto.replace(/(https?:\/\/|www\.)[^\s<>"]+/gi, () => { tirou = true; return ""; });
+  const t = texto.replace(/(https?:\/\/|www\.)[^\s<>"]+/gi, (u) => {
+    if (site && dominio(u) === dominio(site)) return u;
+    tirou = true; return "";
+  });
   if (!tirou) return texto;
   const sem = t.split("\n").map((l) => l.trim()).filter(Boolean)
     .map((l) => /:\s*$/.test(l) && /foto/i.test(l) ? "As fotos dele o consultor te manda." : l).join("\n").trim();

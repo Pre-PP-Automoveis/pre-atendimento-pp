@@ -16,6 +16,7 @@ import { ligarLoja } from "./ligacao.ts";
 import { PRECOS } from "./conversa.ts";
 import { abertura, aberturaCurta, horariosDeVisita, MARCA_VISITA, mensagemDeVisita, nomeDeGente, notaVisitaProposta, podeProporVisita, reescreverVendido, notaDepoisDaPassagem, resumirParaConsultor, semONome, soConfirmacao, ondeContinua, despedidaPadrao, exigirConvite, notaDepoisDoConvite, PERGUNTA_INICIAL, notasDaConversa, polir, semAvisoRepetido, semLinks, visitaReal, type Encaminhamento, montarMensagens, type Resultado, rodarTurno } from "./conversa.ts";
 import { simular } from "./simulador.ts";
+import { notasDoAssunto } from "./assuntos.ts";
 import { chavePublica, enviarAvisos } from "./push.ts";
 import { descreverFoto, servicoDeAudio, textoDaMidia, transcreverAudio } from "./midia.ts";
 import { rotuloAudio, rotuloFoto } from "./rotulos.ts";
@@ -471,6 +472,7 @@ async function responder(loja: Linha, conversaId: string, depoisDaPassagem = fal
     veiculoAnuncio: conversa.origem_detalhe?.veiculo_texto ?? null, ficha, primeiroTurno, nome: conversa.lead_nome,
     notas: [...notasDaConversa(historico ?? [], loja.endereco, primeiroNome(conversa.lead_nome) || null), ...[notaDeCor(historico ?? [], veiculos)].filter((n): n is string => !!n),
       ...[notaDoAnuncio(textoAnuncio, veiculos)].filter((n): n is string => !!n),
+      ...notasDoAssunto(historico ?? [], loja, depoisDaPassagem),
       ...(depoisDaPassagem ? [notaDepoisDaPassagem(conversa.estado === "fila")] : [notaDepoisDoConvite(historico ?? [], loja.endereco)].filter((n): n is string => !!n)),
       ...(depoisDaPassagem && ultimaDaBia.includes(MARCA_VISITA) ? [notaVisitaProposta] : [])],
   }));
@@ -533,7 +535,7 @@ async function responder(loja: Linha, conversaId: string, depoisDaPassagem = fal
   /* aviso do item 8.5 abrindo a primeira mensagem, em texto fixo */
   let texto = polir(textos.join("\n\n"), historico ?? [], !!encaminhado, primeiroNome(conversa.lead_nome));
   /* nenhum link sai para o cliente: as fotos vão como imagem */
-  texto = semLinks(texto);
+  texto = semLinks(texto, loja.site);
   if (!texto && encaminhado) texto = despedidaPadrao(encaminhado);
   if (!texto && primeiroTurno) texto = PERGUNTA_INICIAL;
   if (!texto) { await registrarErro("texto vazio", "o polimento apagou a resposta inteira", loja.id, conversaId); return; }

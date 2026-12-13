@@ -1,0 +1,65 @@
+// Quatro assuntos que pedem uma resposta certa da Bia (Kauan, 13/12/2026): como chegar à loja, pedido de catálogo,
+// carro financiado na troca ("vocês quitam?") e "está caro". O código reconhece o assunto na fala do lead e põe uma nota
+// no contexto do turno (nunca no sistema, que vai em cache); a regra inteira está no prompt (prompt.ts).
+type Msg = { autor: string; texto: string };
+
+/* o que a pessoa disse: áudio transcrito conta, marcação do sistema e descrição de foto não */
+export const fala = (t: string) => t.replace(/\[[aá]udio do cliente:\s*([^\]]*)\]/gi, " $1 ").replace(/\[[^\]]*\]/g, " ");
+
+/* as mensagens do lead desde a última resposta da Bia (o lead costuma mandar duas ou três seguidas) */
+export function falaDoTurno(historico: Msg[]) {
+  const i = historico.map((m) => m.autor).lastIndexOf("robo");
+  return historico.slice(i + 1).filter((m) => m.autor === "lead").map((m) => fala(m.texto)).join("\n");
+}
+
+/* "onde fica?", "como chego aí saindo de Mauá?", "manda a localização", "vou de ônibus" */
+export const perguntaComoChegar = (t: string) =>
+  /\b(como (eu )?(chego|chegar|fa[cç]o (para|pra|p) chegar|vou at[eé])|trajeto|caminho|localiza[cç][aã]o|localizad[oa]s?|endere[cç]o|qual (o )?bairro|ponto de refer[eê]ncia|de [oô]nibus|de trem|de metr[oô]?|\bgps\b|waze|google maps|fica (longe|perto))\b|(^|\s)[eé] (longe|perto)\b|onde (voc[eê]s )?(fica|ficam|est[aá]o|[eé] a loja)/i.test(fala(t));
+
+/* "manda o catálogo", "tem lista?", "manda as fotos de todos", "quero ver todos os carros" */
+export const pediuCatalogo = (t: string) =>
+  /\b(cat[aá]logo|lista)\b|\b(tem|t[eê]m|qual [eé] o|qual o|manda|mandar|passa|passar|me envia|envia)( o| um)? site\b|\btodos os (carros|ve[ií]culos|modelos|seminovos)\b|\bfotos? de todos\b|\bestoque (completo|todo|inteiro)\b|\btodo o estoque\b/i.test(fala(t));
+
+/* carro da troca ainda financiado: "vocês quitam?", "falta 7 parcelas", "está alienado", "ainda estou pagando" */
+export const carroFinanciadoNaTroca = (t: string) => {
+  const s = fala(t);
+  return /\bquit(a|am|ar|ou|o|e|ado|ada|a[cç][aã]o)\b|\balienad[oa]\b|\bgravame\b|saldo devedor|\bfalta(m)?\b[^.?!\n]{0,20}\b(parcela|presta[cç]|pest)|ainda (estou|t[oô]|to) pagando|\bfinanciad[oa] (na|de|como|para|pra) (base de )?troca\b|\b(pega|pegam|aceita|aceitam) (carro |moto )?(ainda )?financiad|\b(meu|minha) [\wÀ-ÿ-]+( [\wÀ-ÿ-]+)? (ainda )?((é|e|est[aá]|t[aá]|ta) )?financiad/i.test(s);
+};
+
+/* "i30 caro demais", "tá caro", "muito salgado": achou o preço alto. IPVA, seguro e juro caros não são o preço do carro */
+export const achouCaro = (t: string) => {
+  const s = fala(t);
+  if (!/\b(car[oa]s?|salgad[oa]|puxad[oa])\b|fora do (meu )?or[cç]amento/i.test(s)) return false;
+  if (/\bn[aã]o (é|e|eh|est[aá]|t[aá]|ta|achei|acho)( t[aã]o| muito| nada)? car[oa]\b|\bnada car[oa]\b/i.test(s)) return false;
+  return !/ipva|seguro|juros?|documenta[cç]|transfer[eê]ncia|frete|pe[cç]as?|manuten[cç]/i.test(s);
+};
+
+export function notasDoAssunto(historico: Msg[], loja: { endereco?: string | null; site?: string | null }, passada = false): string[] {
+  const notas: string[] = [];
+  const turno = falaDoTurno(historico);
+  if (!turno.trim()) return notas;
+  if (loja.endereco && perguntaComoChegar(turno)) {
+    notas.push(`A pessoa perguntou onde fica a loja ou como chegar. Responda isso primeiro, com o endereço completo, por escrito, mesmo que já tenha mandado antes: ${loja.endereco}. ` +
+      "Se ela perguntou o caminho, diga que no Waze ou no Google Maps esse endereço mostra a melhor rota. Não fale de distância, tempo de viagem, ônibus nem ponto de referência; se ela quiser referência, o consultor ajuda.");
+  }
+  if (loja.site && pediuCatalogo(turno)) {
+    notas.push(`A pessoa pediu catálogo, lista ou para ver todos os carros. Mande o site da loja, onde está o estoque completo com fotos e preços: ${loja.site} ` +
+      "(escreva o endereço inteiro). Não chame enviar_fotos para vários carros. Se ela ainda não disse o que procura, termine perguntando o tipo de carro ou a faixa de valor, para você separar as opções.");
+  }
+  /* depois de passada ao consultor, a conversa já está com ele: as duas notas abaixo só pedem o encaminhamento */
+  if (passada) return notas;
+  const doLead = historico.filter((m) => m.autor === "lead").map((m) => m.texto);
+  if (doLead.some(carroFinanciadoNaTroca)) {
+    notas.push("A pessoa tem carro financiado (com parcelas a pagar) para dar na troca. Diga só o que as condições da loja autorizam sobre isso, sem prometer: " +
+      "nada de \"a gente quita sim\" sem ressalva, nem que sobra valor para a entrada, nem que cobre a dívida. Se dá certo no caso dela depende da avaliação do carro e do " +
+      "saldo que falta quitar, e quem vê isso com ela é o consultor. Se ela ainda não disse qual é o carro, pergunte o modelo, o ano e a quilometragem. Se já disse, " +
+      "chame encaminhar_ao_vendedor nesta resposta com motivo negociacao e anote no campo troca que o carro é financiado e quanto falta, se ela disse.");
+  }
+  if (achouCaro(turno)) {
+    notas.push("A pessoa achou o preço caro. Não defenda nem justifique o preço, não ofereça desconto e não diga que o consultor consegue baixar. " +
+      "Se junto ela disse até quanto pode pagar ou pediu algo mais barato, ofereça os carros dessa faixa e não encaminhe só por isso. " +
+      "Senão, reconheça numa frase curta, diga que valor e condição quem vê com ela é o consultor, e chame encaminhar_ao_vendedor nesta resposta com motivo negociacao, " +
+      "com a objeção no campo pendencias (o carro e o preço que ela achou caro).");
+  }
+  return notas;
+}

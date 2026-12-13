@@ -4,6 +4,7 @@
 import type Anthropic from "npm:@anthropic-ai/sdk";
 import { abertura, aberturaCurta, notaDepoisDaPassagem, reescreverVendido, ondeContinua, despedidaPadrao, exigirConvite, notaDepoisDoConvite, PERGUNTA_INICIAL, notasDaConversa, polir, semAvisoRepetido, semLinks, visitaReal, type Encaminhamento, montarMensagens, rodarTurno } from "./conversa.ts";
 import { pessoaPedida } from "./rodizio.ts";
+import { notasDoAssunto } from "./assuntos.ts";
 import { type Lote, pedirFotos, rotuloFotos } from "./fotos.ts";
 import { agoraSP, citaVendido, conferirAnuncio, contextoTurno, notaDeCor, notaDoAnuncio, type Loja, promptSistema, situacaoHorario, type Veiculo } from "./prompt.ts";
 
@@ -55,6 +56,7 @@ export async function simular(
         veiculoAnuncio: veiculoTexto, ficha, primeiroTurno: i === 0, nome: c.lead_nome ?? null,
         notas: [...notasDaConversa(historico, loja.endereco, (c.lead_nome ?? "").trim().split(/\s+/)[0] || null), ...[notaDeCor(historico, estoque)].filter((n): n is string => !!n),
           ...[notaDoAnuncio(textoAnuncio, estoque)].filter((n): n is string => !!n),
+          ...notasDoAssunto(historico, loja, depois),
           ...(depois ? [notaDepoisDaPassagem(false)] : [notaDepoisDoConvite(historico, loja.endereco)].filter((n): n is string => !!n))],
       }));
       if (!messages) break;
@@ -80,7 +82,7 @@ export async function simular(
         custo += t.custo;
         /* o histórico aqui já tem a mensagem do lead deste turno, igual ao atendimento real */
         let texto = polir((t.textos.length ? t.textos : t.encaminhado ? [despedidaPadrao(t.encaminhado)] : []).join("\n\n"), historico, !!t.encaminhado, (c.lead_nome ?? "").trim().split(/\s+/)[0] || null);
-        texto = semLinks(texto);
+        texto = semLinks(texto, loja.site);
         if (!texto && t.encaminhado) texto = despedidaPadrao(t.encaminhado);
         if (!texto && i === 0) texto = PERGUNTA_INICIAL;
         if (i === 0 && texto) texto = `${loja.aviso_inicial || abertura({ loja: loja.nome, assistente: loja.nome_assistente, nomeDoLead: c.lead_nome, quando, curta: aberturaCurta(t.encaminhamento?.motivo) })}\n\n${semAvisoRepetido(texto, msg)}`;
