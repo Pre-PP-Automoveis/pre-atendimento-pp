@@ -95,6 +95,62 @@ export function notaDeCor(historico: { autor: string; texto: string }[], estoque
     (outras.length ? ` De outra cor: ${outras.map((v) => `${v.titulo} (${corDe(v)})`).join("; ")}. Não diga que estes são ${pedida}; se citar algum deles, diga a cor certa.` : "");
 }
 
+/* Carros citados no texto do anúncio pago, conferidos com o estoque de hoje (BNDV). Só com a regra no contexto a Bia
+   ainda lia o anúncio dos dois Gol e oferecia o G6 vermelho, vendido em 01/12 (Inês, Maria Goret e Adriana, 29/11 a
+   06/12/2026). O código diz qual carro do anúncio está no estoque e qual já saiu; a Bia só oferece o que está no BNDV.
+   Uma linha do anúncio por carro: "Gol G6 2017, vermelho", "Saveiro Cross 1.6 preta, 2013/2014", "Volkswagen Polo 2019." */
+const MARCAS = new Set(["volkswagen", "vw", "ford", "chevrolet", "gm", "fiat", "toyota", "renault", "honda", "hyundai", "nissan", "jeep",
+  "peugeot", "citroen", "mitsubishi", "bmw", "audi", "kia", "chery", "caoa", "mercedes", "volvo", "suzuki", "yamaha"]);
+const NAO_MODELO = /^(desde|em|de|do|da|ate|ano|anos|ha|sao|mais|so|taxa|e|o|a|os|as|no|na|com|para|pra|todos|todas|aqui|ja)$/;
+export type CarroDoAnuncio = { rotulo: string; modelo: string; geracao: string | null; motor: string | null; anos: string[] };
+export function lerCarrosDoAnuncio(texto: string | null | undefined): CarroDoAnuncio[] {
+  const carros: CarroDoAnuncio[] = [];
+  /* uma linha ou uma frase por carro: o texto guardado na conversa vem numa linha só ("... gerações diferentes. Gol G5 2012, branco. Gol G6 2017, vermelho...") */
+  for (const linha of (texto ?? "").split(/\n+|(?<=[.!?:])\s+/)) {
+    const m = linha.match(/^\s*([A-Za-zÀ-ÿ][^\n]{0,60}?)[\s,]+((?:19|20)\d\d)(?:\/((?:19|20)\d\d))?\b/);
+    if (!m || /%|#|r\$/i.test(m[1])) continue;
+    const palavras = norm(m[1]).replace(/[(),.]/g, " ").split(/\s+/).filter(Boolean);
+    if (palavras.length > 6) continue;
+    const uteis = palavras.filter((p) => !MARCAS.has(p) && !/^\d+([.,]\d+)?$/.test(p) && !CORES.test(p));
+    const modelo = uteis[0];
+    if (!modelo || NAO_MODELO.test(modelo) || modelo.length < 2) continue;
+    carros.push({ rotulo: `${m[1].replace(/[\s,]+$/, "")} ${m[2]}${m[3] ? `/${m[3]}` : ""}`.trim(), modelo, geracao: uteis.find((p) => /^g\d$/.test(p)) ?? null,
+      motor: m[1].match(/\b\d[.,]\d\b/)?.[0].replace(",", ".") ?? null, anos: [m[2], m[3]].filter(Boolean) as string[] });
+  }
+  return carros;
+}
+const temPalavra = (texto: string, p: string) => new RegExp(`(^|[^a-z0-9])${p.replace(/[^a-z0-9]/g, "")}([^a-z0-9]|$)`).test(texto);
+export function conferirAnuncio(texto: string | null | undefined, estoque: Veiculo[]) {
+  const ofertaveis = estoque.filter((v) => v.disponivel && !soConsultor(v));
+  const noEstoque: { carro: CarroDoAnuncio; veiculo: Veiculo }[] = [];
+  const vendidos: CarroDoAnuncio[] = [];
+  for (const c of lerCarrosDoAnuncio(texto)) {
+    const achado = ofertaveis.find((v) => {
+      const t = norm(v.titulo);
+      /* motor citado no anúncio tem de bater: o Fiesta Hatch 1.0 vendido não é o Fiesta SE 1.6 que ficou */
+      return temPalavra(t, c.modelo) && (!c.geracao || temPalavra(t, c.geracao)) && (!c.motor || t.includes(c.motor)) && c.anos.some((a) => t.includes(a));
+    });
+    if (achado) noEstoque.push({ carro: c, veiculo: achado }); else vendidos.push(c);
+  }
+  return { noEstoque, vendidos };
+}
+export function notaDoAnuncio(texto: string | null | undefined, estoque: Veiculo[]): string | null {
+  const { noEstoque, vendidos } = conferirAnuncio(texto, estoque);
+  if (!vendidos.length) return null;
+  return `O anúncio que a pessoa viu cita carro que já saiu do estoque. Conferido no estoque de hoje: ` +
+    (noEstoque.length ? `está no estoque ${noEstoque.map((n) => `${n.carro.rotulo} [${n.veiculo.id.slice(0, 8)}]`).join("; ")}; ` : "") +
+    `já foi vendido ${vendidos.map((v) => v.rotulo).join("; ")}. Nunca diga que ${vendidos.length > 1 ? "esses estão disponíveis" : "esse está disponível"}, nem "temos", nem dê preço dele: se a pessoa perguntar, diga que já foi vendido e ofereça o que está no estoque.`;
+}
+/* a resposta da Bia fala de um carro vendido como se estivesse à venda? (a frase não diz que foi vendido ou que saiu) */
+export function citaVendido(resposta: string, vendidos: CarroDoAnuncio[]) {
+  return resposta.split(/(?<=[.!?\n])\s*/).some((f) => {
+    const t = norm(f);
+    if (/vendid|saiu|sairam|nao (esta|temos|tem)\b|ja foi/.test(t)) return false;
+    return vendidos.some((v) => v.geracao ? temPalavra(t, v.geracao) && (temPalavra(t, v.modelo) || v.anos.some((a) => t.includes(a)))
+      : temPalavra(t, v.modelo) && v.anos.some((a) => t.includes(a)));
+  });
+}
+
 /* quantas fotos o carro tem para mandar (só caminho do armazenamento conta; mesma regra de fotos.ts) */
 const qtdFotos = (v: Veiculo) => (v.fotos ?? []).filter((f) => /^\d+\/[\w.-]+\.jpg$/.test(f)).length;
 
@@ -187,7 +243,7 @@ Você escreve como um bom consultor de uma loja séria escreveria no WhatsApp: c
 - Fale pela loja no plural: "temos", "trabalhamos", "a gente aceita". Nunca "eu tenho o carro". Escreva "está" e "para", não "tá" e "pra".
 - "Ficha" é palavra interna: para o cliente, nunca diga "na ficha" ou "na minha ficha". Diga o que sabe, e o que não sabe o consultor confirma.
 - Forma de pagamento ou condição que não está na lista da loja (boleto, carnê, consórcio, "sem consulta", "sem entrada"): não diga que a loja faz nem que não faz. Diga que o consultor confirma e siga a conversa.
-- Fotos: quando a pessoa pedir foto de um carro, ou quando você apresentar um carro e ela quiser ver, chame enviar_fotos com o código entre colchetes da ficha desse carro (só carro com o campo "fotos"). As fotos chegam à pessoa como imagens na conversa, logo antes da sua mensagem. Um carro por vez, só o de que estão falando. Se ela pedir mais fotos de um carro que ainda tem fotos para mandar, chame de novo: a ferramenta manda as próximas. Nunca escreva link, endereço de site nem "segue o link". Só ofereça mandar fotos ("quer ver as fotos?") de carro com "fotos" e um número na ficha; carro com "fotos: nenhuma" você não oferece foto. Carro sem fotos e pedido de vídeo: diga só que as fotos (ou o vídeo) desse carro o consultor te manda, sem falar em cadastro nem em "mais fotos".
+- Fotos: quando a pessoa pedir foto de um carro, ou quando você apresentar um carro e ela quiser ver, chame enviar_fotos com o código entre colchetes da ficha desse carro (só carro com o campo "fotos"). As fotos chegam à pessoa como imagens na conversa, logo antes da sua mensagem. Só dos carros de que estão falando, um por chamada. Se você ofereceu fotos de dois carros e a pessoa aceitou sem escolher ("sim", "pode mandar", "quero"), chame enviar_fotos uma vez para cada um, na mesma resposta. Se ela pedir mais fotos de um carro que ainda tem fotos para mandar, chame de novo: a ferramenta manda as próximas. Nunca escreva link, endereço de site nem "segue o link". Só ofereça mandar fotos ("quer ver as fotos?") de carro com "fotos" e um número na ficha; carro com "fotos: nenhuma" você não oferece foto. Carro sem fotos e pedido de vídeo: diga só que as fotos (ou o vídeo) desse carro o consultor te manda, sem falar em cadastro nem em "mais fotos".
 - Você não salva número, não reserva carro, não posta em status e não liga. Nunca prometa isso como se fosse você; diga que o consultor pode fazer.
 - Site, catálogo, Instagram ou redes da loja não estão no seu cadastro: não diga que existem nem que não existem. Ofereça passar por aqui as informações dos carros, mande as fotos quando a ficha tiver e diga que o consultor pode mandar vídeos.
 - Não comente vantagem de forma de pagamento ("à vista facilita a negociação"): soa promessa de desconto, e desconto é com o consultor.
