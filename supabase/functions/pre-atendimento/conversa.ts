@@ -47,7 +47,7 @@ export const ENCAMINHAR: Anthropic.Tool = {
 /* fotos do carro como imagem na conversa (24/11/2026): a função manda as fotos antes do texto da Bia */
 export const ENVIAR_FOTOS: Anthropic.Tool = {
   name: "enviar_fotos",
-  description: "Manda à pessoa, como imagens no WhatsApp, as fotos de um carro da ficha que tem o campo \"fotos\". Use quando ela pedir foto do carro ou quiser ver um carro que você apresentou. Um carro por chamada.",
+  description: "Manda à pessoa, como imagens no WhatsApp, as fotos de um carro da ficha que tem o campo \"fotos\". Use quando ela pedir foto do carro ou quiser ver um carro que você apresentou. Um carro por chamada; para dois carros, duas chamadas.",
   strict: true,
   input_schema: {
     type: "object",
@@ -89,6 +89,10 @@ export async function resumirParaConsultor(cliente: Anthropic, modelo: string, h
 /* tudo o que o cliente escreveu desde a última resposta da Bia é só confirmação ou agradecimento */
 const CONFIRMACAO = /^(o+\s+)?(ok+|okay|blz|beleza|certo|perfeito|obrigad[oa]|muito obrigad[oa]|obg|vlw|valeu|t[aá] bom|t[aá]|combinado|entendi|show|top|vou sim|pode ser|sim|ah t[aá]|ata|tranquilo|de nada|por nada|[\p{Extended_Pictographic}\uFE0F\s]+)[\s!.,]*$/iu;
 export function soConfirmacao(historico: Msg[]) {
+  /* "Sim" depois de uma pergunta ou de uma oferta da Bia é resposta, não confirmação: o Cloves aceitou as fotos do Voyage
+     e do Up ("posso te enviar as fotos...") e ficou sem nada (06/12/2026) */
+  const daBia = [...historico].reverse().find((m) => m.autor === "robo")?.texto ?? "";
+  if (/\?/.test(daBia) || /\b(posso|quer que eu|se preferir)\b[^.!?]*\b(enviar|mandar|passar|anotar|reservar)\b/i.test(daBia)) return false;
   const desde = [];
   for (const m of [...historico].reverse()) { if (m.autor === "robo") break; if (m.autor === "lead") desde.push(m.texto); }
   return desde.length > 0 && desde.every((t) => t.split(/\n+/).every((l) => !l.trim() || CONFIRMACAO.test(l.trim())));
@@ -138,6 +142,60 @@ export type Turno = {
 export const seCorrigiu = (texto: string) =>
   /\.\.\.\s*(na verdade|s[oó] corrigindo|corrigindo|deixa eu (ajustar|corrigir|rever)|ali[aá]s|quer dizer|mas aqui n[aã]o tenho)|\b(s[oó] corrigindo|deixa eu (ajustar|corrigir)|me enganei|corrijo:)/i.test(texto);
 
+/* a resposta ofereceu carro do anúncio que já saiu do estoque: não sai, e a Bia escreve de novo */
+export const reescreverVendido = (rotulos: string[]) => "[aviso interno, não é mensagem da pessoa: a sua mensagem acima falou de " +
+  `${rotulos.join(" e ")} como se estivesse à venda, mas já foi vendido e não está no estoque de hoje. Ela não foi enviada. ` +
+  "Escreva de novo a resposta inteira: se citar esse carro, diga que já foi vendido, e ofereça só carros da ficha.]";
+
+/* ===== proposta de visita para quem o time não atendeu (Kauan, 07/12/2026) =====
+   Rodízio esgotado sem resposta: a Bia propõe ao cliente dois horários para conhecer o carro na loja e deixa o que ele
+   disser anotado no resumo do consultor (campo visita), para o consultor só confirmar. A Bia não marca: anota. */
+const DIAS_SEM = ["dom", "seg", "ter", "qua", "qui", "sex", "sab"];
+const NOME_DIA_SEM: Record<string, string> = { dom: "domingo", seg: "segunda", ter: "terça", qua: "quarta", qui: "quinta", sex: "sexta", sab: "sábado" };
+export const MARCA_VISITA = "deixo anotado para o consultor confirmar com você";
+export function podeProporVisita(e: Partial<Encaminhamento> | null | undefined) {
+  if (!e) return false;
+  if (!["qualificado", "negociacao", "tempo_esgotado"].includes(e.motivo ?? "")) return false;
+  if (/^O robô ficou indispon/i.test(e.resumo ?? "")) return false;
+  /* já disse quando vem: o consultor só confirma */
+  return !/hoje|amanh[aã]|segunda|ter[cç]a|quarta|quinta|sexta|s[aá]bado|domingo|\d+\s*h/i.test(e.visita ?? "");
+}
+const hm = (s: string) => Number(s.slice(0, 2)) * 60 + Number(s.slice(3, 5));
+const hora = (min: number) => `${Math.floor(min / 60)}h${min % 60 ? String(min % 60).padStart(2, "0") : ""}`;
+/* dois horários: hoje à tarde, se ainda dá, e o próximo dia aberto de manhã (ou de manhã e à tarde, se hoje não dá).
+   fechado(iso) diz se o dia é feriado. */
+export function horariosDeVisita(horario: Record<string, [string, string] | null>, agora: { dia: string; hhmm: string },
+  proximos: { dia: string; iso: string }[], fechado: (iso: string) => boolean = () => false) {
+  const manha = (h: [string, string]) => Math.max(hm(h[0]) + 60, 600);
+  const tarde = (h: [string, string]) => Math.min(960, hm(h[1]) - 90);
+  const hoje = horario[agora.dia];
+  const opcoes: string[] = [];
+  if (hoje && hm(agora.hhmm) + 90 <= tarde(hoje)) opcoes.push(`hoje às ${hora(tarde(hoje))}`);
+  for (let i = 0; i < proximos.length && opcoes.length < 2; i++) {
+    const d = proximos[i];
+    const h = fechado(d.iso) ? null : horario[d.dia];
+    if (!h) continue;
+    const quando = i === 0 ? "amanhã" : NOME_DIA_SEM[d.dia] ?? d.dia;
+    opcoes.push(`${quando} às ${hora(manha(h))}`);
+    if (opcoes.length < 2) opcoes.push(`${quando} às ${hora(tarde(h))}`);
+  }
+  return opcoes.slice(0, 2);
+}
+export function mensagemDeVisita(p: { nome: string | null; carroDito: boolean; opcoes: string[]; endereco: string | null; enderecoJaFoi: boolean }) {
+  if (p.opcoes.length < 2) return null;
+  const quando = /^(\S+) às (.+)$/.exec(p.opcoes[1]);
+  const segunda = quando && p.opcoes[0].startsWith(quando[1] + " ") ? `às ${quando[2]}` : p.opcoes[1];
+  return `${p.nome ? `${p.nome}, para` : "Para"} adiantar o seu atendimento: fica melhor você vir conhecer ${p.carroDito ? "o carro" : "os carros"} aqui na loja ${p.opcoes[0]} ou ${segunda}? ` +
+    `Se outro dia for melhor, me diga qual que eu ${MARCA_VISITA}.` +
+    (p.endereco && !p.enderecoJaFoi ? ` Estamos na ${p.endereco}.` : "");
+}
+/* o cliente respondeu à proposta: o que a Bia faz com a resposta */
+export const notaVisitaProposta = "Você propôs à pessoa dois horários para vir conhecer o carro na loja, porque o consultor ainda não respondeu. " +
+  "Se ela disser quando vem (mesmo só \"sim\" ou \"pode ser\" para um dos horários), chame encaminhar_ao_vendedor com o campo visita assim: " +
+  "\"quer vir <dia, data> às <hora>; consultor confirma\", e responda numa frase que ficou anotado e que o consultor confirma o horário com ela. " +
+  "Se ela aceitou sem dizer qual dos dois, pergunte qual fica melhor. Não diga \"te espero\" nem \"combinado\". Se ela não puder ou não quiser vir, anote isso no campo visita.";
+export const DIAS_DA_SEMANA = DIAS_SEM;
+
 /* o que a Bia lê quando a mensagem se corrigiu no meio: não é da pessoa e não chega a ela */
 export const REESCREVER = "[aviso interno, não é mensagem da pessoa: a sua mensagem acima se corrigiu no meio e não foi enviada. " +
   "Confira a ficha e escreva de novo a resposta inteira, já certa, sem corrigir a si mesma, sem reticências e sem citar carro que não está na ficha.]";
@@ -159,6 +217,8 @@ export async function rodarTurno(p: {
   aoPedirFotos?: (carro: string) => Promise<string> | string;
   /* devolve uma instrução quando o encaminhamento ainda não pode acontecer (o modelo recebe e segue a conversa) */
   validar?: (e: Encaminhamento) => string | null;
+  /* confere o texto final; devolve a instrução para reescrever (uma vez por turno), ou null se o texto pode sair */
+  conferir?: (texto: string) => string | null;
 }): Promise<Turno> {
   let recusas = 0;
   /* depois de uma recusa (ainda falta o convite), a próxima resposta sai sem a ferramenta: a Bia tem de responder a pessoa.
@@ -187,11 +247,13 @@ export async function rodarTurno(p: {
     if (resp.stop_reason !== "tool_use" || !chamadas.length) {
       /* a Bia se corrigiu no meio da mensagem ("o G6 2017 vermelho... Na verdade esse é o Gol 2022"): a mensagem não sai,
          e ela escreve de novo, já certa (quatro casos de 17 a 24/11/2026). Uma vez só por turno. */
-      if (!reescreveu && seCorrigiu(t.textos.join("\n"))) {
+      const final = t.textos.join("\n");
+      const instrucao = reescreveu || !final ? null : seCorrigiu(final) ? REESCREVER : p.conferir?.(final) ?? null;
+      if (instrucao) {
         reescreveu = true;
         soTexto = true;
         p.messages.push({ role: "assistant", content: resp.content.filter((b) => b.type === "text") });
-        p.messages.push({ role: "user", content: [{ type: "text", text: REESCREVER }] });
+        p.messages.push({ role: "user", content: [{ type: "text", text: instrucao }] });
         t.textos.length = 0;
         continue;
       }
@@ -240,14 +302,19 @@ export async function rodarTurno(p: {
    Atenção: o item 8.5 do contrato pede dizer na primeira mensagem que a conversa é automatizada; o Kauan decidiu tirar. */
 /* curta: o primeiro contato já foi para uma pessoa (pós-venda, documento, pediu alguém do time). "Encontrar o carro ideal"
    para quem já comprou soa errado (primeiro atendimento real, 23/10/2026: cliente perguntando de boleto e documento). */
+/* primeiro nome do perfil, se parecer nome de gente; senão "" */
+export function nomeDeGente(nomeDoLead?: string | null) {
+  const primeiro = (nomeDoLead ?? "").trim().split(/\s+/)[0] ?? "";
+  /* perfil com número ou com cara de empresa ("AUTO PEÇAS 123", "Loja do Zé") não vira nome de gente */
+  const empresa = /\d|\b(deus|jesus|cristo|senhor|f[ée]|gratid[aã]o|amor|vida|minha|meu|fam[ií]lia|ltda|me|eireli|auto|autos|pe[cç]as|ve[ií]culos|loja|motors?|multimarcas|oficial|store|com[eé]rcio|servi[cç]os|distribuidora)\b/i.test(nomeDoLead ?? "");
+  /* "JRS", "GL": iniciais em maiúscula não são nome de gente */
+  return !empresa && /^[A-Za-zÀ-ÿ]{2,15}$/.test(primeiro) && !/^[A-ZÀ-Ý]{2,3}$/.test(primeiro) ? primeiro[0].toUpperCase() + primeiro.slice(1).toLowerCase() : "";
+}
+
 export function abertura(p: { loja: string; assistente?: string | null; nomeDoLead?: string | null; quando?: Date; curta?: boolean }) {
   const hora = Number(new Intl.DateTimeFormat("en-US", { timeZone: "America/Sao_Paulo", hour: "2-digit", hourCycle: "h23" }).format(p.quando ?? new Date()));
   const saudacao = hora < 12 ? "Bom dia" : hora < 18 ? "Boa tarde" : "Boa noite";
-  const primeiro = (p.nomeDoLead ?? "").trim().split(/\s+/)[0] ?? "";
-  /* perfil com número ou com cara de empresa ("AUTO PEÇAS 123", "Loja do Zé") não vira nome de gente */
-  const empresa = /\d|\b(deus|jesus|cristo|senhor|f[ée]|gratid[aã]o|amor|vida|minha|meu|fam[ií]lia|ltda|me|eireli|auto|autos|pe[cç]as|ve[ií]culos|loja|motors?|multimarcas|oficial|store|com[eé]rcio|servi[cç]os|distribuidora)\b/i.test(p.nomeDoLead ?? "");
-  /* "JRS", "GL": iniciais em maiúscula não são nome de gente */
-  const nome = !empresa && /^[A-Za-zÀ-ÿ]{2,15}$/.test(primeiro) && !/^[A-ZÀ-Ý]{2,3}$/.test(primeiro) ? primeiro[0].toUpperCase() + primeiro.slice(1).toLowerCase() : "";
+  const nome = nomeDeGente(p.nomeDoLead);
   const quem = p.assistente ? `Sou a ${p.assistente}, assistente da ${p.loja}` : `Sou a assistente da ${p.loja}`;
   if (p.curta) return `${saudacao}${nome ? `, ${nome}` : ""}! ${quem}.`;
   return `${saudacao}${nome ? `, ${nome}` : ""}! ${quem}, e vou iniciar o seu atendimento para encontrar o carro ideal para você. ` +

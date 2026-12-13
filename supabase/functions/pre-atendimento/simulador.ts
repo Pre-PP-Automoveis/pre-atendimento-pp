@@ -2,10 +2,10 @@
 // O encaminhamento é de mentira, mas segue a regra real do horário: loja aberta avisa, loja fechada vai para a fila.
 // Serve para calibrar o robô antes de ligar a loja e depois de cada ajuste de prompt.
 import type Anthropic from "npm:@anthropic-ai/sdk";
-import { abertura, aberturaCurta, notaDepoisDaPassagem, ondeContinua, despedidaPadrao, exigirConvite, notasDaConversa, polir, semAvisoRepetido, semLinks, visitaReal, type Encaminhamento, montarMensagens, rodarTurno } from "./conversa.ts";
+import { abertura, aberturaCurta, notaDepoisDaPassagem, reescreverVendido, ondeContinua, despedidaPadrao, exigirConvite, notasDaConversa, polir, semAvisoRepetido, semLinks, visitaReal, type Encaminhamento, montarMensagens, rodarTurno } from "./conversa.ts";
 import { pessoaPedida } from "./rodizio.ts";
 import { type Lote, pedirFotos, rotuloFotos } from "./fotos.ts";
-import { agoraSP, contextoTurno, notaDeCor, type Loja, promptSistema, situacaoHorario, type Veiculo } from "./prompt.ts";
+import { agoraSP, citaVendido, conferirAnuncio, contextoTurno, notaDeCor, notaDoAnuncio, type Loja, promptSistema, situacaoHorario, type Veiculo } from "./prompt.ts";
 
 export type Cenario = {
   nome: string;
@@ -37,6 +37,9 @@ export async function simular(
       ?? (c.ficha_busca ? estoque.find((v) => norm(v.titulo).includes(norm(c.ficha_busca!))) : undefined) ?? null;
     let custo = 0, encaminhamento: Encaminhamento | null = null, erro: string | null = null;
     const jaEnviadas = new Map<string, number>();
+    /* mesma conferência do real: carros do anúncio pago que já saíram do estoque */
+    const textoAnuncio = c.canal === "Tráfego Pago" && !ficha ? c.veiculo_texto ?? null : null;
+    const vendidos = textoAnuncio ? conferirAnuncio(textoAnuncio, estoque).vendidos : [];
     for (const [i, msg] of c.mensagens.entries()) {
       historico.push({ autor: "lead", texto: msg });
       const depois = c.passada_antes_do_turno != null && i >= c.passada_antes_do_turno;
@@ -45,6 +48,7 @@ export async function simular(
         agora: agoraSP(quando), horario: horario.texto, canal: c.canal ?? "Não identificado",
         veiculoAnuncio: c.veiculo_texto ?? null, ficha, primeiroTurno: i === 0, nome: c.lead_nome ?? null,
         notas: [...notasDaConversa(historico, loja.endereco, (c.lead_nome ?? "").trim().split(/\s+/)[0] || null), ...[notaDeCor(historico, estoque)].filter((n): n is string => !!n),
+          ...[notaDoAnuncio(textoAnuncio, estoque)].filter((n): n is string => !!n),
           ...(depois ? [notaDepoisDaPassagem(false)] : [])],
       }));
       if (!messages) break;
@@ -54,6 +58,7 @@ export async function simular(
           cliente, modelo: loja.modelo, esforco: loja.esforco, sistema, messages,
           aoPedirFotos: (carro) => { const r = pedirFotos(estoque, carro, jaEnviadas); if (r.lote) lotes.push(r.lote); return r.paraModelo; },
           validar: depois ? undefined : exigirConvite(historico, loja.endereco),
+          conferir: vendidos.length ? (t) => citaVendido(t, vendidos) ? reescreverVendido(vendidos.map((v) => v.rotulo)) : null : undefined,
           aoEncaminhar: async (e) => {
             if (depois) return { ok: true, vendedor: null, atualizado: true, onde: ondeContinua(loja.numero_atendimento) };
             /* mesma regra do real: cliente que pede alguém do time pelo nome vai para essa pessoa */

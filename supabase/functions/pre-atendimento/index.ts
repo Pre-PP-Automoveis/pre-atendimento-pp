@@ -7,13 +7,14 @@
 import Anthropic from "npm:@anthropic-ai/sdk";
 import { createClient } from "npm:@supabase/supabase-js@2";
 import { lerOrigem, type Referral } from "./origem.ts";
-import { agoraSP, contextoTurno, notaDeCor, type Loja, promptSistema, situacaoHorario, type Veiculo } from "./prompt.ts";
+import { agoraSP, citaVendido, conferirAnuncio, contextoTurno, notaDeCor, notaDoAnuncio, type Loja, promptSistema, situacaoHorario, type Veiculo } from "./prompt.ts";
+import { fechadoNoDia } from "./feriados.ts";
 import { foneLegivel, passouDoRobo, pessoaPedida, proximoVendedor, venceuPrazo } from "./rodizio.ts";
 import { assinaturaValida, enviarAvisoVendedor, enviarImagem, enviarTexto, marcarLida, subirFoto } from "./whatsapp.ts";
 import { type AnexoFotos, BALDE_FOTOS, fotosJaEnviadas, type Lote, pedirFotos, rotuloFotos } from "./fotos.ts";
 import { ligarLoja } from "./ligacao.ts";
 import { PRECOS } from "./conversa.ts";
-import { abertura, aberturaCurta, notaDepoisDaPassagem, resumirParaConsultor, semONome, soConfirmacao, ondeContinua, despedidaPadrao, exigirConvite, notasDaConversa, polir, semAvisoRepetido, semLinks, visitaReal, type Encaminhamento, montarMensagens, type Resultado, rodarTurno } from "./conversa.ts";
+import { abertura, aberturaCurta, horariosDeVisita, MARCA_VISITA, mensagemDeVisita, nomeDeGente, notaVisitaProposta, podeProporVisita, reescreverVendido, notaDepoisDaPassagem, resumirParaConsultor, semONome, soConfirmacao, ondeContinua, despedidaPadrao, exigirConvite, notasDaConversa, polir, semAvisoRepetido, semLinks, visitaReal, type Encaminhamento, montarMensagens, type Resultado, rodarTurno } from "./conversa.ts";
 import { simular } from "./simulador.ts";
 import { chavePublica, enviarAvisos } from "./push.ts";
 import { descreverFoto, servicoDeAudio, textoDaMidia, transcreverAudio } from "./midia.ts";
@@ -55,6 +56,8 @@ const ESPERA_MS = 5_000;
    na conversa o prazo é maior: negociação de carro pode ficar dias parada e não deve voltar para o robô. */
 const REABRE_MS = 7 * 24 * 3600 * 1000;
 const REABRE_COM_HUMANO_MS = 30 * 24 * 3600 * 1000;
+/* janela de 24 horas da Meta: depois dela, mensagem livre ao cliente não sai (só modelo aprovado). Margem de meia hora. */
+const JANELA_MS = 23.5 * 3600 * 1000;
 /* intervalo mínimo entre dois lembretes de "já está com o vendedor" para o mesmo lead */
 const LEMBRETE_MS = 30 * 60 * 1000;
 
@@ -454,12 +457,20 @@ async function responder(loja: Linha, conversaId: string, depoisDaPassagem = fal
   const respondendo = await ultimaDoLeadId();
   /* depois da passagem, "ok", "obrigada" e "👍" não pedem resposta: a Bia não fecha a conversa de novo a cada agradecimento */
   if (depoisDaPassagem && soConfirmacao(historico ?? [])) return;
-  const primeiroTurno = !conversa.respondido_robo_em;
+  /* a abertura já saiu se a Bia já escreveu nesta conversa: o turno que a mandou pode ter parado antes da resposta, porque
+     o cliente escreveu de novo, e o seguinte cumprimentava outra vez (Elisete, Maria Goret, Ricardo, Claudinei, 27/11 a 06/12) */
+  const primeiroTurno = !conversa.respondido_robo_em && !(historico ?? []).some((m) => m.autor === "robo");
+  /* anúncio pago sem ficha: o código confere no estoque de hoje os carros que o texto do anúncio cita */
+  const textoAnuncio = conversa.origem === "Tráfego Pago" && !ficha ? conversa.origem_detalhe?.referral?.body ?? conversa.origem_detalhe?.veiculo_texto ?? null : null;
+  const vendidos = textoAnuncio ? conferirAnuncio(textoAnuncio, veiculos).vendidos : [];
+  const ultimaDaBia = [...(historico ?? [])].reverse().find((m) => m.autor === "robo")?.texto ?? "";
   const messages = montarMensagens(historico ?? [], contextoTurno({
     agora: agoraSP(), horario: situacaoHorario(loja.horario ?? {}, new Date(), loja).texto, canal: conversa.origem,
     veiculoAnuncio: conversa.origem_detalhe?.veiculo_texto ?? null, ficha, primeiroTurno, nome: conversa.lead_nome,
     notas: [...notasDaConversa(historico ?? [], loja.endereco, primeiroNome(conversa.lead_nome) || null), ...[notaDeCor(historico ?? [], veiculos)].filter((n): n is string => !!n),
-      ...(depoisDaPassagem ? [notaDepoisDaPassagem(conversa.estado === "fila")] : [])],
+      ...[notaDoAnuncio(textoAnuncio, veiculos)].filter((n): n is string => !!n),
+      ...(depoisDaPassagem ? [notaDepoisDaPassagem(conversa.estado === "fila")] : []),
+      ...(depoisDaPassagem && ultimaDaBia.includes(MARCA_VISITA) ? [notaVisitaProposta] : [])],
   }));
   if (!messages) return;
 
@@ -474,6 +485,7 @@ async function responder(loja: Linha, conversaId: string, depoisDaPassagem = fal
     const turno = await rodarTurno({
       cliente: anthropic(), modelo: loja.modelo, sistema: promptSistema({ ...loja, equipe } as Loja, veiculos), messages,
       validar: depoisDaPassagem ? undefined : exigirConvite(historico ?? [], loja.endereco),
+      conferir: vendidos.length ? (t) => citaVendido(t, vendidos) ? reescreverVendido(vendidos.map((v) => v.rotulo)) : null : undefined,
       aoPedirFotos: (carro) => {
         const r = pedirFotos(veiculos, carro, jaEnviadas);
         if (r.lote) lotes.push(r.lote);
@@ -532,13 +544,15 @@ async function responder(loja: Linha, conversaId: string, depoisDaPassagem = fal
     const oi = loja.aviso_inicial || abertura({ loja: loja.nome, assistente: loja.nome_assistente, nomeDoLead: conversa.lead_nome, curta: aberturaCurta(motivo) });
     await enviarTexto(loja.phone_number_id, conversa.lead_wa, oi);
     await admin.from("pa_mensagens").insert({ conversa_id: conversaId, autor: "robo", texto: oi });
+    /* a primeira resposta é a abertura: marca já, para um turno seguinte não cumprimentar de novo */
+    await admin.from("pa_conversas").update({ respondido_robo_em: new Date().toISOString() }).eq("id", conversaId).is("respondido_robo_em", null);
   }
 
   if (!encaminhado && (await ultimaDoLeadId()) !== respondendo) return;
   if (lotes.length && !(await enviarFotos(loja, conversa, lotes))) texto = `${texto}\n\nAs fotos dele o consultor te manda.`;
   await enviarTexto(loja.phone_number_id, conversa.lead_wa, texto);
   await admin.from("pa_mensagens").insert({ conversa_id: conversaId, autor: "robo", texto, custo_usd: Number(custo.toFixed(6)) });
-  if (primeiroTurno) await admin.from("pa_conversas").update({ respondido_robo_em: new Date().toISOString() }).eq("id", conversaId);
+  if (primeiroTurno) await admin.from("pa_conversas").update({ respondido_robo_em: new Date().toISOString() }).eq("id", conversaId).is("respondido_robo_em", null);
 }
 
 /* Manda as fotos separadas pela Bia, como imagens, antes do texto dela. Sobe todas para o WhatsApp primeiro (em paralelo)
@@ -710,6 +724,46 @@ async function avisarVendedor(loja: Linha, conversa: Linha): Promise<Resultado> 
 }
 
 async function escalarGerente(loja: Linha, conversa: Linha) {
+  const avisado = await avisarGerente(loja, conversa);
+  /* ninguém do time respondeu: a Bia propõe a visita ao cliente e anota a resposta no resumo do consultor */
+  await proporVisita(loja, conversa).catch((e) => registrarErro("proposta de visita", e, loja.id, conversa.id));
+  return avisado;
+}
+
+/* Rodízio esgotado sem resposta (Kauan, 07/12/2026): a Bia propõe ao cliente dois horários para conhecer o carro na loja.
+   O que ele responder vira o campo visita do resumo (responder, com notaVisitaProposta); o consultor só confirma.
+   Uma vez por conversa, só dentro da janela de 24 horas da Meta e só se ninguém do time respondeu nesse meio-tempo. */
+async function proporVisita(loja: Linha, conversa: Linha) {
+  if (!podeProporVisita(conversa.resumo as Encaminhamento | null)) return;
+  const [{ data: agora }, { data: msgs }] = await Promise.all([
+    admin.from("pa_conversas").select("primeira_acao_humana_em").eq("id", conversa.id).single(),
+    admin.from("pa_mensagens").select("autor, texto, criado_em").eq("conversa_id", conversa.id).in("autor", ["lead", "robo"]).order("id"),
+  ]);
+  if (agora?.primeira_acao_humana_em) return;
+  const historico = (msgs ?? []) as Linha[];
+  if (historico.some((m) => m.autor === "robo" && (m.texto ?? "").includes(MARCA_VISITA))) return;
+  const ultimaDoLead = [...historico].reverse().find((m) => m.autor === "lead");
+  if (!ultimaDoLead || Date.now() - new Date(ultimaDoLead.criado_em).getTime() > JANELA_MS) {
+    await admin.from("pa_mensagens").insert({ conversa_id: conversa.id, autor: "sistema", texto: "proposta de visita não enviada: o cliente escreveu há mais de 24 horas" });
+    return;
+  }
+  const hoje = agoraSP();
+  const proximos = Array.from({ length: 8 }, (_, i) => agoraSP(new Date(Date.now() + (i + 1) * 864e5)));
+  const opcoes = horariosDeVisita(loja.horario ?? {}, hoje, proximos, (iso) => !!fechadoNoDia(iso, loja));
+  const e = conversa.resumo as Encaminhamento;
+  const rua = (loja.endereco ?? "").split(",")[0];
+  const texto = mensagemDeVisita({
+    nome: nomeDeGente(conversa.lead_nome) || null, opcoes, endereco: loja.endereco ?? null,
+    carroDito: !!e?.veiculo && !/n[aã]o identificado|ver na conversa|an[uú]ncio pago|^pp garage/i.test(e.veiculo),
+    enderecoJaFoi: !!rua && historico.some((m) => m.autor === "robo" && (m.texto ?? "").includes(rua)),
+  });
+  if (!texto) return;
+  await enviarTexto(loja.phone_number_id, conversa.lead_wa, texto);
+  await admin.from("pa_mensagens").insert({ conversa_id: conversa.id, autor: "robo", texto });
+  await admin.from("pa_mensagens").insert({ conversa_id: conversa.id, autor: "sistema", texto: `Bia propôs a visita ao cliente: ${opcoes.join(" ou ")}` });
+}
+
+async function avisarGerente(loja: Linha, conversa: Linha) {
   const agora = new Date().toISOString();
   await admin.from("pa_conversas").update({ escalado_em: agora }).eq("id", conversa.id);
   if (loja.aviso_modo !== "whatsapp") {
