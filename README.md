@@ -104,7 +104,7 @@ pela empresa e tem tarifa da Meta. Pelo item 2.5, IV do contrato essa tarifa é 
 ## Cadastro da loja
 
 A migração `20260924220000_loja_pp.sql` cria a PP inativa, com endereço e horário de funcionamento
-(segunda a sexta, 8h às 18h; sábado, 8h às 17h; domingo fechado). Para ligar:
+(hoje em `pa_lojas.horario`: segunda a sexta, 9h às 18h30; sábado, 9h às 16h, confirmado pelo Kauan em 19/12/2026; domingo fechado). Para ligar:
 
 ```sql
 update pa_lojas set phone_number_id = '[DEFINIR: id do número novo na Cloud API]',

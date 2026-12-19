@@ -1,11 +1,13 @@
 #!/usr/bin/env bash
 # Troca a credencial do WhatsApp da PP (a do cadastro incorporado vence em 60 dias) pelo token permanente de um usuário
-# do sistema criado no Gerenciador de Negócios da própria PP. O token é digitado sem aparecer na tela e vai direto
-# para pa_credenciais; não fica em arquivo nem no histórico do terminal.
+# do sistema. A loja foi ligada pelo app da Moza (Tech Provider), então o usuário do sistema é criado no Gerenciador de
+# Negócios da Moza, com o app da Moza e a conta de WhatsApp da PP (compartilhada no cadastro) atribuídos a ele.
+# O token é digitado sem aparecer na tela e vai direto para pa_credenciais; não fica em arquivo nem no histórico.
+# Roda em bash ou zsh: bash scripts/token-permanente.sh
 set -euo pipefail
 RAIZ="$(cd "$(dirname "$0")/.." && pwd)"
 SR=$("$RAIZ/scripts/chave-servico.sh")
-read -rs "?Token permanente do usuário do sistema da PP: " TOKEN; echo
+printf 'Cole o token permanente e aperte Enter (ele não aparece na tela): '; read -rs TOKEN; echo
 [ -n "$TOKEN" ] || { echo "Nenhum token digitado."; exit 1; }
 SR="$SR" TOKEN="$TOKEN" python3 - <<'PY'
 import json, os, urllib.request, datetime

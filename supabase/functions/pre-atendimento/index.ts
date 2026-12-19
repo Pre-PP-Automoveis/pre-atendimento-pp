@@ -424,6 +424,17 @@ async function abrirConversa(loja: Linha, msg: Linha, texto: string, nomePerfil:
   return nova!;
 }
 
+/* Alguém do time já escreveu nesta conversa? Conferido colado em cada envio da Bia, e direto nas mensagens, que o eco
+   grava antes de marcar a conversa. Natalice, 17/12/2026: o Rayan escreveu "Olá boa noite" e o "Combinado." da Bia saiu
+   0,1 s depois; a conferência de antes ficava antes do polimento e das fotos, segundos atrás do envio. */
+async function timeEscreveu(conversaId: string) {
+  const [{ data: doTime }, { data: c }] = await Promise.all([
+    admin.from("pa_mensagens").select("id").eq("conversa_id", conversaId).eq("autor", "vendedor").limit(1),
+    admin.from("pa_conversas").select("primeira_acao_humana_em").eq("id", conversaId).single(),
+  ]);
+  return !!doTime?.length || !!c?.primeira_acao_humana_em;
+}
+
 /* o lead voltou a escrever antes de alguém do time responder: um lembrete curto, no máximo a cada 30 minutos */
 async function lembrarLead(loja: Linha, conversa: Linha) {
   const { data: ultimoRobo } = await admin.from("pa_mensagens").select("criado_em").eq("conversa_id", conversa.id).eq("autor", "robo")
@@ -548,6 +559,7 @@ async function responder(loja: Linha, conversaId: string, depoisDaPassagem = fal
     texto = semAvisoRepetido(semNome, ultimaDoLead);
     /* a apresentação vai num balão e a resposta em outro, como uma pessoa escreveria no WhatsApp */
     const oi = loja.aviso_inicial || abertura({ loja: loja.nome, assistente: loja.nome_assistente, nomeDoLead: conversa.lead_nome, curta: aberturaCurta(motivo) });
+    if (await timeEscreveu(conversaId)) return;
     await enviarTexto(loja.phone_number_id, conversa.lead_wa, oi);
     await admin.from("pa_mensagens").insert({ conversa_id: conversaId, autor: "robo", texto: oi });
     /* a primeira resposta é a abertura: marca já, para um turno seguinte não cumprimentar de novo */
@@ -555,7 +567,10 @@ async function responder(loja: Linha, conversaId: string, depoisDaPassagem = fal
   }
 
   if (!encaminhado && (await ultimaDoLeadId()) !== respondendo) return;
+  if (await timeEscreveu(conversaId)) return;
   if (lotes.length && !(await enviarFotos(loja, conversa, lotes))) texto = `${texto}\n\nAs fotos dele o consultor te manda.`;
+  /* subir e mandar as fotos leva segundos: confere de novo antes do texto */
+  if (lotes.length && await timeEscreveu(conversaId)) return;
   await enviarTexto(loja.phone_number_id, conversa.lead_wa, texto);
   await admin.from("pa_mensagens").insert({ conversa_id: conversaId, autor: "robo", texto, custo_usd: Number(custo.toFixed(6)) });
   if (primeiroTurno) await admin.from("pa_conversas").update({ respondido_robo_em: new Date().toISOString() }).eq("id", conversaId).is("respondido_robo_em", null);
@@ -581,6 +596,8 @@ async function enviarFotos(loja: Linha, conversa: Linha, lotes: Lote[]) {
         return null;
       }
     }));
+    /* subir as fotos leva segundos: se o time entrou nesse meio-tempo, a vez é dele */
+    if (await timeEscreveu(conversa.id)) return alguma;
     let foram = 0;
     for (const id of ids) {
       if (!id) continue;
@@ -763,7 +780,7 @@ async function proporVisita(loja: Linha, conversa: Linha) {
     carroDito: !!e?.veiculo && !/n[aã]o identificado|ver na conversa|an[uú]ncio pago|^pp garage/i.test(e.veiculo),
     enderecoJaFoi: !!rua && historico.some((m) => m.autor === "robo" && (m.texto ?? "").includes(rua)),
   });
-  if (!texto) return;
+  if (!texto || await timeEscreveu(conversa.id)) return;
   await enviarTexto(loja.phone_number_id, conversa.lead_wa, texto);
   await admin.from("pa_mensagens").insert({ conversa_id: conversa.id, autor: "robo", texto });
   await admin.from("pa_mensagens").insert({ conversa_id: conversa.id, autor: "sistema", texto: `Bia propôs a visita ao cliente: ${opcoes.join(" ou ")}` });
