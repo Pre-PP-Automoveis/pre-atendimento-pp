@@ -7,7 +7,7 @@
 import Anthropic from "npm:@anthropic-ai/sdk";
 import { createClient } from "npm:@supabase/supabase-js@2";
 import { lerOrigem, type Referral } from "./origem.ts";
-import { agoraSP, citaVendido, conferirAnuncio, contextoTurno, notaDeCor, notaDoAnuncio, type Loja, promptSistema, situacaoHorario, type Veiculo } from "./prompt.ts";
+import { agoraSP, citaVendido, conferirAnuncio, contextoTurno, notaDeCor, notaDoAnuncio, notaDoTeto, type Loja, promptSistema, situacaoHorario, type Veiculo } from "./prompt.ts";
 import { fechadoNoDia } from "./feriados.ts";
 import { foneLegivel, passouDoRobo, pessoaPedida, proximoVendedor, venceuPrazo } from "./rodizio.ts";
 import { assinaturaValida, enviarAvisoVendedor, enviarImagem, enviarTexto, marcarLida, subirFoto } from "./whatsapp.ts";
@@ -483,6 +483,7 @@ async function responder(loja: Linha, conversaId: string, depoisDaPassagem = fal
     veiculoAnuncio: conversa.origem_detalhe?.veiculo_texto ?? null, ficha, primeiroTurno, nome: conversa.lead_nome,
     notas: [...notasDaConversa(historico ?? [], loja.endereco, primeiroNome(conversa.lead_nome) || null), ...[notaDeCor(historico ?? [], veiculos)].filter((n): n is string => !!n),
       ...[notaDoAnuncio(textoAnuncio, veiculos)].filter((n): n is string => !!n),
+      ...(depoisDaPassagem ? [] : [notaDoTeto(historico ?? [], veiculos)].filter((n): n is string => !!n)),
       ...notasDoAssunto(historico ?? [], loja, depoisDaPassagem),
       ...(depoisDaPassagem ? [notaDepoisDaPassagem(conversa.estado === "fila")] : [notaDepoisDoConvite(historico ?? [], loja.endereco)].filter((n): n is string => !!n)),
       ...(depoisDaPassagem && ultimaDaBia.includes(MARCA_VISITA) ? [notaVisitaProposta] : [])],

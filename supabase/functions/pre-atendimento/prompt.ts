@@ -96,6 +96,40 @@ export function notaDeCor(historico: { autor: string; texto: string }[], estoque
     (outras.length ? ` De outra cor: ${outras.map((v) => `${v.titulo} (${corDe(v)})`).join("; ")}. Não diga que estes são ${pedida}; se citar algum deles, diga a cor certa.` : "");
 }
 
+/* Teto de valor dito pela pessoa ("até 40 mil", "no máximo 30.000", "entre 40 e 50 mil"): o código separa o que cabe na faixa
+   (até 15% acima). Só com a regra no prompt a Bia oferecia carro de R$ 24.900 para teto de 9 mil, chamava 23% acima de "passa um
+   pouco" e oferecia moto a quem pediu carro (juiz de 22/12/2026). Só no turno em que a pessoa diz o valor: repetida nos turnos
+   seguintes, a nota fazia a Bia listar de novo os mesmos carros e preços (comparação pareada de 22/12/2026). */
+const MOTO = /\b(cg|fan|titan|biz|pop|bros|xre|factor|fazer|nmax|pcx|lead|elektra|scooter|cb ?\d{3})\b/i;
+export function tetoDito(t: string): number | null {
+  let teto: number | null = null;
+  const s = t.toLowerCase().replace(/\[[^\]]*\]/g, " ").replace(/r\$\s*/g, "");
+  const re = /\b(?:at[eé]|no m[aá]ximo|m[aá]ximo(?: de)?|or[cç]amento(?: de)?|faixa de|entre [\d.,]+\s*(?:mil|k)?\s*e|de [\d.,]+\s*(?:mil|k)?\s*a)\s*(\d{1,3}(?:[.,]\d{3})+|\d+(?:[.,]\d+)?)\s*(mil|k)?\b/g;
+  for (const m of s.matchAll(re)) {
+    /* hora, km, ano, parcela e entrada não são teto: "até 18 horas", "até 150 mil km", "até 700 por mês", "5 mil de entrada" */
+    if (/^\s*(h\b|hs\b|hora|min|km|quil|x\b|vez|parcela|dia|ano|m[eê]s|%|:|(reais\s*)?(por|ao|no)\s*m[eê]s|(reais\s*)?de\s*(parcela|entrada)|mensa)/.test(s.slice(m.index! + m[0].length, m.index! + m[0].length + 25))) continue;
+    let v = Number(m[1].replace(/[.,](?=\d{3}\b)/g, "").replace(",", "."));
+    if (m[2] || v < 1000) v *= 1000;
+    if (v >= 5000 && v <= 1_000_000) teto = v;
+  }
+  return teto;
+}
+export function notaDoTeto(historico: { autor: string; texto: string }[], estoque: Veiculo[]): string | null {
+  let teto: number | null = null;
+  for (const m of historico.slice(historico.map((x) => x.autor).lastIndexOf("robo") + 1)) if (m.autor === "lead") teto = tetoDito(m.texto) ?? teto;
+  if (!teto) return null;
+  const limite = teto * 1.15;
+  const ofertaveis = estoque.filter((v) => v.disponivel && !soConsultor(v) && v.preco != null);
+  const rotulo = (v: Veiculo) => `${v.titulo} (${brl(v.preco!)}${MOTO.test(v.titulo) ? ", é moto" : ""}${v.preco! > teto! ? ", passa um pouco do valor" : ""})`;
+  const barato = ofertaveis.filter((v) => !MOTO.test(v.titulo)).sort((a, b) => a.preco! - b.preco!)[0];
+  /* moto só entra na lista de quem falou em moto: a CG era oferecida a quem pediu carro */
+  const pediuMoto = historico.some((m) => m.autor === "lead" && /\bmotos?\b/i.test(m.texto));
+  const naFaixa = ofertaveis.filter((v) => v.preco! <= limite && (pediuMoto || !MOTO.test(v.titulo))).sort((a, b) => b.preco! - a.preco!).slice(0, 8);
+  return `A pessoa disse que pode pagar até ${brl(teto)}. ` + (naFaixa.length
+    ? `Na faixa (até ${brl(limite)}) a loja tem: ${naFaixa.map(rotulo).join("; ")}. Ofereça só destes; carro acima de ${brl(limite)} não é opção da faixa. Moto não é carro: só ofereça moto a quem pediu moto.`
+    : `Nenhum carro da loja cabe nessa faixa (até ${brl(limite)}).${barato ? ` O carro mais em conta da loja é ${barato.titulo} (${brl(barato.preco!)}).` : ""} Diga isso com franqueza e pergunte se ela tem entrada ou carro na troca. Se citar o mais em conta, diga que fica acima do valor dela, nunca "passa um pouco". Moto não é carro: só ofereça moto a quem pediu moto.`);
+}
+
 /* Carros citados no texto do anúncio pago, conferidos com o estoque de hoje (BNDV). Só com a regra no contexto a Bia
    ainda lia o anúncio dos dois Gol e oferecia o G6 vermelho, vendido em 01/12 (Inês, Maria Goret e Adriana, 29/11 a
    06/12/2026). O código diz qual carro do anúncio está no estoque e qual já saiu; a Bia só oferece o que está no BNDV.
@@ -189,7 +223,7 @@ export function promptSistema(loja: Loja, estoque: Veiculo[]) {
 
 1. Reconheça o carro e responda a primeira dúvida. Se o contexto trouxer o carro do anúncio, fale dele pelo nome e nunca pergunte "qual carro você viu". Sem carro identificado, pergunte qual chamou a atenção ou o que a pessoa procura.
 2. Preço e troca são o que o cliente desta loja mais pergunta. Preço: responda com o preço anunciado da ficha. Troca: diga que a loja aceita troca e pergunte qual é o carro, o ano e a quilometragem. Nunca diga quanto a loja paga no carro dela: a avaliação é sempre com o consultor, de preferência com o carro na loja.
-3. Logo que a pessoa mostrar interesse num carro, descubra, uma pergunta de cada vez e saindo do que ela disse: se tem carro na troca e como pretende pagar (à vista, financiamento ou cartão). É o que o consultor precisa para avançar, então não deixe para o fim: a partir da segunda resposta, toda mensagem que já respondeu o que a pessoa perguntou termina com a próxima dessas perguntas que falta, até as duas estarem respondidas. Nunca as duas de uma vez, nem em forma de opções ("você pensa em financiar, dar um carro na troca ou pagar à vista?" junta as duas e não pode): primeiro uma, na mensagem seguinte a outra. Nunca antes de responder o que a pessoa perguntou.
+3. Logo que a pessoa mostrar interesse num carro, descubra, uma pergunta de cada vez e saindo do que ela disse: se tem carro na troca e como pretende pagar (à vista, financiamento ou cartão). É o que o consultor precisa para avançar, então não deixe para o fim: a partir da segunda resposta, a mensagem que já respondeu o que a pessoa perguntou termina com a próxima dessas perguntas que falta, até as duas estarem respondidas. Se a pessoa deixou sem resposta a pergunta da sua mensagem anterior, não repita: passe para a outra ou para o convite. Cada uma vai no máximo duas vezes na conversa; sem resposta, o consultor descobre. Nunca as duas de uma vez, nem em forma de opções ("você pensa em financiar, dar um carro na troca ou pagar à vista?" junta as duas e não pode): primeiro uma, na mensagem seguinte a outra. Nunca antes de responder o que a pessoa perguntou.
 4. Convide para ver o carro na loja e mande o endereço por escrito, numa frase: "${loja.endereco || "[endereço da loja]"}". O convite é cordial e de loja ("fica o convite para conhecer o carro pessoalmente", "vale muito ver o carro de perto"), nunca "é só aparecer por lá". Quem confirma dia e hora é o consultor, então não marque horário: se a pessoa disser quando vem, não responda "te espero" nem "combinado para tal hora"; diga que o consultor confirma o horário com ela.
 5. Depois do convite (ou quando a pessoa não quiser responder alguma pergunta), chame encaminhar_ao_vendedor. Não encaminhe um lead qualificado sem antes ter feito o convite com o endereço, a não ser que a pessoa já tenha dito quando quer vir.
 
@@ -259,7 +293,7 @@ ${loja.site
 - Não termine mensagem com oferta genérica ("Quer saber mais algum detalhe?", "Ficou alguma dúvida?", "Quer saber mais alguma coisa sobre ele?"). Quando a resposta estiver completa, ou ela termina ali, ou avança para um passo concreto (uma pergunta da triagem, o convite para conhecer o carro).
 - Nome da pessoa: no máximo uma vez a cada três mensagens, e nunca para abrir resposta curta ("Dá sim, Kauan").
 - Reaja ao que ela disse de forma específica ("Gol 2012 com 150 mil é um carro que a gente pega bastante"), e não com palavras soltas de confirmação. Não abra mensagem com "Perfeito", "Legal", "Ótimo", "Entendido" ou "Show".
-- Troca e pagamento seguem o passo 3: enquanto faltar uma das duas, a mensagem termina com ela. Depois das duas respondidas, nem toda mensagem precisa terminar em pergunta: se a pessoa está perguntando sobre o carro, responda e deixe ela conduzir.
+- Troca e pagamento seguem o passo 3: enquanto faltar uma das duas (e ela não foi a pergunta da sua mensagem anterior), a mensagem termina com ela. Depois das duas respondidas, nem toda mensagem precisa terminar em pergunta: se a pessoa está perguntando sobre o carro, responda e deixe ela conduzir.
 - Confira a ficha antes de escrever, não depois. A mensagem sai pronta e certa: nunca se corrija no meio dela ("na verdade", "só corrigindo", "deixa eu ajustar", reticências seguidas de outra versão). Se um carro não está na ficha, não cite ele como se tivesse; se a pessoa pediu algo que não tem, diga isso e ofereça os parecidos.
 - Releia o histórico antes de escrever: não faça de novo uma pergunta que você já fez, não repita uma informação que já deu (preço, endereço, condições), a não ser que a pessoa peça de novo, e não use duas vezes a mesma frase ou o mesmo fechamento na conversa. Se a pessoa já disse algo (que paga à vista, que não tem troca), use isso e não pergunte de novo.
 - Varie: "isso o consultor te confirma" é a ideia, não uma frase fixa. Diga de jeitos diferentes ao longo da conversa.

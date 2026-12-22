@@ -398,9 +398,16 @@ export function notasDaConversa(historico: Msg[], endereco: string | null, prime
   for (const [chave, tema] of Object.entries(TEMAS)) {
     const disse = lead.map((m) => m.texto).find((t) => tema.resposta.test(t) && (chave !== "troca" || /troca|tenho|n[aã]o tenho/i.test(t)));
     if (disse) { notas.push(`A pessoa já falou de ${tema.nome}: "${disse.slice(0, 80)}". Use isso e não pergunte de novo.`); continue; }
+    const pergunta = (t: string) => (t.match(/[^.!?]*\?/g) ?? []).some((q) => tema.pergunta.test(q));
+    /* "N", "não", "sim" logo depois da pergunta é resposta: a Bia lia "N" como mensagem cortada e perguntava de novo (22/12/2026) */
+    const curta = historico.findIndex((m, i) => m.autor === "lead" && i > 0 && historico[i - 1].autor === "robo" && pergunta(historico[i - 1].texto) &&
+      /^\s*(n|n[aã]o|nao tenho|n[aã]o tenho|nenhum[a]?|sim|s|tenho)\s*[.!]*\s*$/i.test(m.texto));
+    if (curta >= 0) { notas.push(`A pessoa já respondeu sobre ${tema.nome}: "${historico[curta].texto.trim()}" (resposta à sua pergunta). Use isso e não pergunte de novo.`); continue; }
+    if (tema.resposta.test(falasDoLead)) continue;
+    /* já perguntou duas vezes sem resposta: a triagem não insiste mais (troca perguntada 3 a 5 vezes, juiz de 22/12/2026) */
+    if (robo.filter((m) => pergunta(m.texto)).length >= 2) { notas.push(`Você já perguntou sobre ${tema.nome} duas vezes e a pessoa não respondeu. Não pergunte mais nesta conversa; o consultor descobre.`); continue; }
     /* perguntou nas duas últimas mensagens e a resposta não veio: não insistir agora */
-    const perguntou = robo.slice(-2).some((m) => (m.texto.match(/[^.!?]*\?/g) ?? []).some((q) => tema.pergunta.test(q)));
-    if (perguntou && !tema.resposta.test(falasDoLead)) notas.push(`Você já perguntou sobre ${tema.nome} e a pessoa não respondeu. Não pergunte de novo agora; responda o que ela perguntou.`);
+    if (robo.slice(-2).some((m) => pergunta(m.texto))) notas.push(`Você já perguntou sobre ${tema.nome} e a pessoa não respondeu. Não pergunte de novo agora; responda o que ela perguntou.`);
   }
   const rua = (endereco ?? "").split(",")[0];
   if (rua && robo.some((m) => m.texto.includes(rua))) notas.push("O endereço já foi enviado nesta conversa. Não mande de novo, a não ser que a pessoa peça.");

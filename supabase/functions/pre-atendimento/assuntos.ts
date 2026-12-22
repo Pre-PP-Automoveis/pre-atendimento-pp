@@ -34,6 +34,15 @@ export const achouCaro = (t: string) => {
   return !/ipva|seguro|juros?|documenta[cç]|transfer[eê]ncia|frete|pe[cç]as?|manuten[cç]/i.test(s);
 };
 
+/* entrada, parcela ou a situação de crédito da pessoa: "sem entrada?", "aceita quanto de entrada", "tenho 5 mil de entrada",
+   "pago 700 por mês", "nome sujo", "só tenho cartão de crediário". A regra de financiamento manda passar ao consultor na hora,
+   mas a Bia seguia oferecendo carro e perguntando da troca, e o lead só saía pelo prazo (4 conversas, juiz de 22/12/2026).
+   "carro de entrada" e "dar o carro como entrada" são troca, não entram. */
+export const falouDeCredito = (t: string) => {
+  const s = fala(t).replace(/\b(carro|moto|ve[ií]culo)s? (de|como|na|pra|para) entrada\b/gi, " ");
+  return /\b(sem|com|quanto de|qual a|valor da|precisa de|tem que dar|dar) entrada\b|\bentrada (de|m[ií]nima)\b|\d\s*(mil|k)? (de|pra|para) entrada\b|\b(quanto|qual|como) (fica|ficaria|sai|sairia|seria|[eé]) (a |as )?parcela|\bvalor da(s)? parcela|\bparcelas? de (r\$ ?)?\d|\bpag(o|ar|aria) (at[eé] |uns )?(r\$ ?)?\d[\d.]*( reais)? (por|ao|no) m[eê]s|\bnome\b[^.?!\n]{0,12}\b(sujo|negativado|restrito|com restri)|\bnegativad[oa]\b|\brestri[cç][aã]o no (meu )?nome|\bscore (baixo|ruim)|\bno nome d[aoe] (minha|meu|outra|outro)|\bpromiss[oó]ria|\bcarn[eê]\b|\bcredi[aá]rio\b|\bfinanciar \d+ ?%/i.test(s);
+};
+
 export function notasDoAssunto(historico: Msg[], loja: { endereco?: string | null; site?: string | null }, passada = false): string[] {
   const notas: string[] = [];
   const turno = falaDoTurno(historico);
@@ -60,6 +69,11 @@ export function notasDoAssunto(historico: Msg[], loja: { endereco?: string | nul
       "Se junto ela disse até quanto pode pagar ou pediu algo mais barato, ofereça os carros dessa faixa e não encaminhe só por isso. " +
       "Senão, reconheça numa frase curta, diga que valor e condição quem vê com ela é o consultor, e chame encaminhar_ao_vendedor nesta resposta com motivo negociacao, " +
       "com a objeção no campo pendencias (o carro e o preço que ela achou caro).");
+  }
+  if (falouDeCredito(turno)) {
+    notas.push("A pessoa falou de entrada, de parcela ou da situação de crédito dela. Pela regra de financiamento: não ofereça carro nem pergunte da troca agora. " +
+      "Diga, sem prometer aprovação nem valor, que a simulação e as opções o consultor vê com ela, e chame encaminhar_ao_vendedor nesta resposta com motivo negociacao, " +
+      "com o que ela disse (entrada, parcela, situação) no campo pendencias.");
   }
   return notas;
 }

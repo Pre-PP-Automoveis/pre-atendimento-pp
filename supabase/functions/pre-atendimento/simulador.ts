@@ -6,7 +6,7 @@ import { abertura, aberturaCurta, notaDepoisDaPassagem, reescreverVendido, ondeC
 import { pessoaPedida } from "./rodizio.ts";
 import { notasDoAssunto } from "./assuntos.ts";
 import { type Lote, pedirFotos, rotuloFotos } from "./fotos.ts";
-import { agoraSP, citaVendido, conferirAnuncio, contextoTurno, notaDeCor, notaDoAnuncio, type Loja, promptSistema, situacaoHorario, type Veiculo } from "./prompt.ts";
+import { agoraSP, citaVendido, conferirAnuncio, contextoTurno, notaDeCor, notaDoAnuncio, notaDoTeto, type Loja, promptSistema, situacaoHorario, type Veiculo } from "./prompt.ts";
 
 export type Cenario = {
   nome: string;
@@ -56,6 +56,7 @@ export async function simular(
         veiculoAnuncio: veiculoTexto, ficha, primeiroTurno: i === 0, nome: c.lead_nome ?? null,
         notas: [...notasDaConversa(historico, loja.endereco, (c.lead_nome ?? "").trim().split(/\s+/)[0] || null), ...[notaDeCor(historico, estoque)].filter((n): n is string => !!n),
           ...[notaDoAnuncio(textoAnuncio, estoque)].filter((n): n is string => !!n),
+          ...(depois ? [] : [notaDoTeto(historico, estoque)].filter((n): n is string => !!n)),
           ...notasDoAssunto(historico, loja, depois),
           ...(depois ? [notaDepoisDaPassagem(false)] : [notaDepoisDoConvite(historico, loja.endereco)].filter((n): n is string => !!n))],
       }));
