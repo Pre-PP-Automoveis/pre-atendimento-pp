@@ -103,3 +103,64 @@ Deno.test("turno anota a mensagem que responde antes de ler o histórico", async
   assertEquals(respondendo, 1, "o turno responde à mensagem que está no histórico que ele leu");
   assert((await b.ultimaId()) !== respondendo, "a conferência antes do envio vê a mensagem nova e para");
 });
+
+import { notaDepoisDoConvite } from "./conversa.ts";
+Deno.test("depois do convite, pedido novo (menos rodado) leva as opções antes de passar ao consultor (9cf28eab, rodada 3)", () => {
+  const end = "Rua Juquiá, 275, Paraíso, Santo André";
+  const h: Msg[] = [{ autor: "lead", texto: "Oi" }, { autor: "robo", texto: `Fica o convite: ${end}. Você tem troca?` },
+    { autor: "lead", texto: "Obrigado. No momento queria um carro um pouco menos rodado" }];
+  const n = notaDepoisDoConvite(h, end) ?? "";
+  assert(n.includes("encaminhar_ao_vendedor"));
+  assert(n.includes("até 3 carros do estoque que atendem"));
+});
+
+import { notaDoAnuncio } from "./prompt.ts";
+Deno.test("anúncio de carro vendido pede parecidos com preço na mesma mensagem (rodada 3)", () => {
+  const estoque = [{ id: "11111111-aaaa", titulo: "Volkswagen Fox 1.6 2012/2013 flex", disponivel: true, preco: 42900, km: 100000 }] as never[];
+  const n = notaDoAnuncio("Gol G5 2012 e Gol G6 2017 a partir de R$ 30 mil", estoque);
+  assert(n?.includes("até três parecidos do estoque, com preço"));
+});
+
+import { linhaFicha } from "./prompt.ts";
+Deno.test("moto vem marcada na ficha; carro não (rodada 3)", () => {
+  const cg = { id: "aaaaaaaa-1", titulo: "Honda CG 160 FAN FLEX 2022/2023 flex", disponivel: true, preco: 16900, km: 20000 } as never;
+  const ka = { id: "bbbbbbbb-1", titulo: "Ford Ka Class 1.6 2008/2009 flex", disponivel: true, preco: 27900, km: 150000 } as never;
+  assert(linhaFicha(cg).includes("é moto"));
+  assert(!linhaFicha(ka).includes("é moto"));
+});
+
+import { seCorrigiu } from "./conversa.ts";
+import { tetoDito, valorSozinho } from "./prompt.ts";
+Deno.test("correção no fim da mensagem não sai (9f22f882, rodada 3)", () => {
+  assert(seCorrigiu("Temos a Strada por R$ 59.900. Corrigi o preço: a Strada está anunciada por R$ 64.900."));
+  assert(seCorrigiu("Correção: o Fox é 2012."));
+  assert(!seCorrigiu("O consultor corrige qualquer detalhe com você na loja."));
+});
+Deno.test("valor dito de outros jeitos vira teto; entrada, km e ano não (ba04cf55 e b9ca8316, rodada 3)", () => {
+  assertEquals(tetoDito("gostaria de um carro mais ou menos de 21.000"), 21000);
+  assertEquals(tetoDito("Na verdade queria uma ate uns 50 mil"), 50000);
+  assertEquals(tetoDito("em torno de 30k"), 30000);
+  assertEquals(tetoDito("uns 5 mil de entrada"), null);
+  assertEquals(tetoDito("uns 100 mil km"), null);
+  assertEquals(tetoDito("carro de 2015"), null);
+  assertEquals(valorSozinho("15000"), 15000);
+  assertEquals(valorSozinho("R$ 20.000"), 20000);
+  assertEquals(valorSozinho("2015"), null);
+});
+
+import { notaDoTeto } from "./prompt.ts";
+Deno.test("número sozinho é teto, menos quando responde km, ano, parcela, entrada ou troca (b9ca8316, rodada 3)", () => {
+  const est = [{ id: "c1", titulo: "Chevrolet Celta 2008 flex", disponivel: true, preco: 26900 }, { id: "k1", titulo: "Ford Ka Class 2008 flex", disponivel: true, preco: 27900 }] as never[];
+  const h = (robo: string) => [{ autor: "robo", texto: robo }, { autor: "lead", texto: "15000" }];
+  assert(notaDoTeto(h("Temos o Fox por R$ 34.900. Algum deles chama a sua atenção?"), est)?.includes("Celta"));
+  assertEquals(notaDoTeto(h("Qual a quilometragem do seu carro?"), est), null);
+  assertEquals(notaDoTeto(h("Você tem carro para dar na troca?"), est), null);
+  assertEquals(notaDoTeto(h("Quanto você tem de entrada?"), est), null);
+});
+
+Deno.test("valor do carro da troca e km não viram teto (rodada 3)", () => {
+  assertEquals(tetoDito("tenho um carro de uns 30 mil para dar na troca"), null);
+  assertEquals(tetoDito("meu carro vale uns 30 mil na troca"), null);
+  assertEquals(tetoDito("uns 30 mil de km"), null);
+  assertEquals(tetoDito("até 40 mil"), 40000);
+});

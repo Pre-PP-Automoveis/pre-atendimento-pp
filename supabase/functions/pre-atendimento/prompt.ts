@@ -104,19 +104,33 @@ const MOTO = /\b(cg|fan|titan|biz|pop|bros|xre|factor|fazer|nmax|pcx|lead|elektr
 export function tetoDito(t: string): number | null {
   let teto: number | null = null;
   const s = t.toLowerCase().replace(/\[[^\]]*\]/g, " ").replace(/r\$\s*/g, "");
-  const re = /\b(?:at[eé]|no m[aá]ximo|m[aá]ximo(?: de)?|or[cç]amento(?: de)?|faixa de|entre [\d.,]+\s*(?:mil|k)?\s*e|de [\d.,]+\s*(?:mil|k)?\s*a)\s*(\d{1,3}(?:[.,]\d{3})+|\d+(?:[.,]\d+)?)\s*(mil|k)?\b/g;
+  const re = /\b(?:at[eé]|no m[aá]ximo|m[aá]ximo(?: de)?|or[cç]amento(?: de)?|faixa de|mais ou menos(?: de)?|em torno de|por volta de|cerca de|uns|carro de|entre [\d.,]+\s*(?:mil|k)?\s*e|de [\d.,]+\s*(?:mil|k)?\s*a)\s*(\d{1,3}(?:[.,]\d{3})+|\d+(?:[.,]\d+)?)\s*(mil|k)?\b/g;
   for (const m of s.matchAll(re)) {
     /* hora, km, ano, parcela e entrada não são teto: "até 18 horas", "até 150 mil km", "até 700 por mês", "5 mil de entrada" */
-    if (/^\s*(h\b|hs\b|hora|min|km|quil|x\b|vez|parcela|dia|ano|m[eê]s|%|:|(reais\s*)?(por|ao|no)\s*m[eê]s|(reais\s*)?de\s*(parcela|entrada)|mensa)/.test(s.slice(m.index! + m[0].length, m.index! + m[0].length + 25))) continue;
+    if (/^\s*(h\b|hs\b|hora|min|km|quil|x\b|vez|parcela|dia|ano|m[eê]s|%|:|(reais\s*)?(por|ao|no)\s*m[eê]s|(reais\s*)?de\s*(parcela|entrada)|mensa|de\s*km|(pra|para|na|de|como)\s*(dar\s*)?(na\s*|de\s*)?troca|na troca)/.test(s.slice(m.index! + m[0].length, m.index! + m[0].length + 25))) continue;
     let v = Number(m[1].replace(/[.,](?=\d{3}\b)/g, "").replace(",", "."));
     if (m[2] || v < 1000) v *= 1000;
     if (v >= 5000 && v <= 1_000_000) teto = v;
   }
   return teto;
 }
+/* "15000", "R$ 20.000", "20 mil", "20k": a mensagem é só o valor */
+export function valorSozinho(t: string): number | null {
+  const m = t.toLowerCase().trim().match(/^(?:r\$\s*)?(\d{1,3}(?:[.,]\d{3})+|\d+(?:[.,]\d+)?)\s*(mil|k)?\s*(?:reais)?[.!]?$/);
+  if (!m) return null;
+  let v = Number(m[1].replace(/[.,](?=\d{3}\b)/g, "").replace(",", "."));
+  if (m[2] || v < 1000) v *= 1000;
+  return v >= 5000 && v <= 1_000_000 ? v : null;
+}
 export function notaDoTeto(historico: { autor: string; texto: string }[], estoque: Veiculo[]): string | null {
   let teto: number | null = null;
-  for (const m of historico.slice(historico.map((x) => x.autor).lastIndexOf("robo") + 1)) if (m.autor === "lead") teto = tetoDito(m.texto) ?? teto;
+  const iRobo = historico.map((x) => x.autor).lastIndexOf("robo");
+  /* valor sozinho ("15000", "20 mil") respondendo à pergunta da Bia sobre quanto quer investir também é teto (b9ca8316, rodada 3) */
+  /* ... ou a qualquer pergunta que não seja de km, ano, parcela, entrada ou troca ("Algum deles chama a sua atenção?" -> "15000") */
+  const ultimaPergunta = iRobo >= 0 ? (historico[iRobo].texto.match(/[^.!?]*\?/g) ?? []).pop() ?? "" : "";
+  const valeValor = iRobo >= 0 && (/at[eé] quanto|faixa de valor|valor m[aá]ximo|limite de valor|quanto (voc[eê] )?(pretende|pode|quer) (investir|pagar|gastar)/i.test(historico[iRobo].texto) ||
+    !/\bkm\b|quilometr|\bano\b|parcela|entrada|troca|placa|quanto (falta|deve)/i.test(ultimaPergunta));
+  for (const m of historico.slice(iRobo + 1)) if (m.autor === "lead") teto = tetoDito(m.texto) ?? (valeValor ? valorSozinho(m.texto) : null) ?? teto;
   if (!teto) return null;
   const limite = teto * 1.15;
   const ofertaveis = estoque.filter((v) => v.disponivel && !soConsultor(v) && v.preco != null);
@@ -174,7 +188,7 @@ export function notaDoAnuncio(texto: string | null | undefined, estoque: Veiculo
   if (!vendidos.length) return null;
   return `O anúncio que a pessoa viu cita carro que já saiu do estoque. Conferido no estoque de hoje: ` +
     (noEstoque.length ? `está no estoque ${noEstoque.map((n) => `${n.carro.rotulo} [${n.veiculo.id.slice(0, 8)}]`).join("; ")}; ` : "") +
-    `já foi vendido ${vendidos.map((v) => v.rotulo).join("; ")}. Nunca diga que ${vendidos.length > 1 ? "esses estão disponíveis" : "esse está disponível"}, nem "temos", nem dê preço dele: se a pessoa perguntar, diga que já foi vendido e ofereça o que está no estoque.`;
+    `já foi vendido ${vendidos.map((v) => v.rotulo).join("; ")}. Nunca diga que ${vendidos.length > 1 ? "esses estão disponíveis" : "esse está disponível"}, nem "temos", nem dê preço dele: se a pessoa perguntar, diga que já foi vendido. Ao dizer que saiu, ofereça na mesma mensagem até três parecidos do estoque, com preço (não só "posso te mostrar outros").`;
 }
 /* a resposta da Bia fala de um carro vendido como se estivesse à venda? (a frase não diz que foi vendido ou que saiu) */
 export function citaVendido(resposta: string, vendidos: CarroDoAnuncio[]) {
@@ -191,6 +205,8 @@ const qtdFotos = (v: Veiculo) => (v.fotos ?? []).filter((f) => /^\d+\/[\w.-]+\.j
 
 export function linhaFicha(v: Veiculo) {
   const campos = [
+    /* moto marcada na ficha: sem isso, com valor baixo, a CG 160 virava "o mais em conta" para quem pediu carro (rodada 3, 22/12/2026) */
+    MOTO.test(v.titulo) ? "é moto: só ofereça a quem pediu moto, nunca como opção de carro" : null,
     `disponível: ${v.disponivel ? "sim" : "não"}`,
     v.preco != null ? `preço anunciado: ${brl(v.preco)}` : null,
     v.km != null ? `km: ${v.km.toLocaleString("pt-BR")}` : null,

@@ -148,7 +148,7 @@ export type Turno = {
 /* A Bia escreveu uma versão, percebeu o erro e corrigiu na mesma mensagem: "...Na verdade", "Só corrigindo", "deixa eu ajustar".
    O cliente via o erro e a correção (24/11/2026: G6 2017 que não existe, Gol automático que é manual). */
 export const seCorrigiu = (texto: string) =>
-  /\.\.\.\s*(na verdade|s[oó] corrigindo|corrigindo|deixa eu (ajustar|corrigir|rever)|ali[aá]s|quer dizer|mas aqui n[aã]o tenho)|\b(s[oó] corrigindo|deixa eu (ajustar|corrigir)|me enganei|corrijo:)/i.test(texto);
+  /\.\.\.\s*(na verdade|s[oó] corrigindo|corrigindo|deixa eu (ajustar|corrigir|rever)|ali[aá]s|quer dizer|mas aqui n[aã]o tenho)|\b(s[oó] corrigindo|deixa eu (ajustar|corrigir)|me enganei|corrijo:|corrigi (o|a|os|as)\b|corre[cç][aã]o\s*:)/i.test(texto);
 
 /* a resposta ofereceu carro do anúncio que já saiu do estoque: não sai, e a Bia escreve de novo */
 export const reescreverVendido = (rotulos: string[]) => "[aviso interno, não é mensagem da pessoa: a sua mensagem acima falou de " +
@@ -449,7 +449,9 @@ export function notaDepoisDoConvite(historico: Msg[], endereco: string | null) {
   return "Você já fez o convite com o endereço e a pessoa respondeu. Nesta resposta, chame encaminhar_ao_vendedor com o resumo " +
     "(motivo qualificado, ou o que couber), mesmo que falte troca ou pagamento: não insista na triagem. Se ela fez uma pergunta " +
     "sobre o carro, a loja ou as fotos, responda a pergunta e encaminhe na mesma resposta; a despedida depois do encaminhamento " +
-    "é a mensagem que ela recebe, então a resposta vai nela. Se ela pediu para ser avisada de um carro, quem avisa é o consultor depois do encaminhamento.";
+    "é a mensagem que ela recebe, então a resposta vai nela. Se ela disse o que procura agora (menos km, outro tipo, outra faixa de valor), " +
+    "cite nela até 3 carros do estoque que atendem, com km e preço, antes de dizer que o consultor continua. " +
+    "Se ela pediu para ser avisada de um carro, quem avisa é o consultor depois do encaminhamento.";
 }
 
 /* o resumo ao consultor não pode dizer "convidado" se o endereço nunca foi enviado */
