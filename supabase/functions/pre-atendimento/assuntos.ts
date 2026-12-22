@@ -37,10 +37,11 @@ export const achouCaro = (t: string) => {
 /* entrada, parcela ou a situação de crédito da pessoa: "sem entrada?", "aceita quanto de entrada", "tenho 5 mil de entrada",
    "pago 700 por mês", "nome sujo", "só tenho cartão de crediário". A regra de financiamento manda passar ao consultor na hora,
    mas a Bia seguia oferecendo carro e perguntando da troca, e o lead só saía pelo prazo (4 conversas, juiz de 22/12/2026).
-   "carro de entrada" e "dar o carro como entrada" são troca, não entram. */
+   "carro de entrada" e "dar o carro como entrada" são troca, não entram. "Prefiro da entrada em dinheiro" (Carlos, 16/12/2026)
+   também é entrada: a Bia seguia perguntando da troca e, num "ok obrigado", a conversa acabava sem consultor. */
 export const falouDeCredito = (t: string) => {
-  const s = fala(t).replace(/\b(carro|moto|ve[ií]culo)s? (de|como|na|pra|para) entrada\b/gi, " ");
-  return /\b(sem|com|quanto de|qual a|valor da|precisa de|tem que dar|dar) entrada\b|\bentrada (de|m[ií]nima)\b|\d\s*(mil|k)? (de|pra|para) entrada\b|\b(quanto|qual|como) (fica|ficaria|sai|sairia|seria|[eé]) (a |as )?parcela|\bvalor da(s)? parcela|\bparcelas? de (r\$ ?)?\d|\bpag(o|ar|aria) (at[eé] |uns )?(r\$ ?)?\d[\d.]*( reais)? (por|ao|no) m[eê]s|\bnome\b[^.?!\n]{0,12}\b(sujo|negativado|restrito|com restri)|\bnegativad[oa]\b|\brestri[cç][aã]o no (meu )?nome|\bscore (baixo|ruim)|\bno nome d[aoe] (minha|meu|outra|outro)|\bpromiss[oó]ria|\bcarn[eê]\b|\bcredi[aá]rio\b|\bfinanciar \d+ ?%/i.test(s);
+  const s = fala(t).replace(/\b(carro|moto|ve[ií]culo)s? (de|como|na|pra|para) entrada\b|\bentrada (no|na|com o|com a) (meu |minha )?(carro|moto|ve[ií]culo)\b/gi, " ");
+  return /\b(sem|com|quanto de|qual a|valor da|precisa de|tem que dar|dar|da|tenho( uma)?) entrada\b|\bentrada (em|no|na) (dinheiro|esp[eé]cie|pix|cart[aã]o)\b|\bentrada (de|m[ií]nima)\b|\d\s*(mil|k)? (de|pra|para) entrada\b|\b(quanto|qual|como) (fica|ficaria|sai|sairia|seria|[eé]) (a |as )?parcela|\bvalor da(s)? parcela|\bparcelas? de (r\$ ?)?\d|\bpag(o|ar|aria) (at[eé] |uns )?(r\$ ?)?\d[\d.]*( reais)? (por|ao|no) m[eê]s|\bnome\b[^.?!\n]{0,12}\b(sujo|negativado|restrito|com restri)|\bnegativad[oa]\b|\brestri[cç][aã]o no (meu )?nome|\bscore (baixo|ruim)|\bno nome d[aoe] (minha|meu|outra|outro)|\bpromiss[oó]ria|\bcarn[eê]\b|\bcredi[aá]rio\b|\bfinanciar \d+ ?%/i.test(s);
 };
 
 export function notasDoAssunto(historico: Msg[], loja: { endereco?: string | null; site?: string | null }, passada = false): string[] {
@@ -76,4 +77,26 @@ export function notasDoAssunto(historico: Msg[], loja: { endereco?: string | nul
       "com o que ela disse (entrada, parcela, situação) no campo pendencias.");
   }
   return notas;
+}
+
+/* "ok obrigado", "vou pensar", "fico no aguardo": a pessoa está saindo da conversa. Pergunta, pedido ou "sim" não é saída. */
+export const seDespedindo = (t: string) => {
+  const s = fala(t).trim();
+  if (!s || /\?|\b(sim|quero|queria|gostaria|prefiro|procuro|pode|manda|mande|qual|quanto|tem|t[eê]m|aceita|faz|fazem)\b/i.test(s)) return false;
+  // Desinteresse ou objeção não é despedida: a Bia oferece outra opção antes de passar (juiz de 22/12/2026: 96eb42f0, 9cf28eab).
+  if (/n[aã]o (me )?(interess|gostei|curti|serve|agrad|era (bem )?(isso|esse))|\b(car[oa]|caro demais|muito alt[oa]|rodad[oa]|outr[oa]s? (op|carro|modelo)|nenhum|por ess[ea]s)/i.test(s)) return false;
+  return /\b(obrigad[oa]|obg|valeu|vlw|vou pensar|vou ver|depois (eu )?(vejo|falo|chamo|retorno|volto)|qualquer coisa (eu )?(chamo|falo|retorno)|at[eé] mais|tchau|fico no aguardo|aguardo)\b/i.test(s);
+};
+
+/* A pessoa está saindo e a Bia já ofereceu carro: ela passa ao consultor agora, com o que sabe, e o convite vai na despedida.
+   Sem isto, num "ok obrigado" ela fazia o convite e não encaminhava, e o lead esperava os 15 minutos do prazo (juiz de
+   22/12/2026: Carlos, Nem). Só antes da passagem; quem chama isto também dispensa a exigência do convite antes. */
+export function notaDeSaida(historico: Msg[], endereco?: string | null): string | null {
+  if (!seDespedindo(falaDoTurno(historico))) return null;
+  if (!historico.some((m) => m.autor === "robo" && /R\$\s?\d/.test(m.texto))) return null;
+  const rua = (endereco ?? "").split(",")[0];
+  const convidou = !!rua && historico.some((m) => m.autor === "robo" && m.texto.includes(rua));
+  return "A pessoa está encerrando a conversa. Não faça nova pergunta da triagem. Chame encaminhar_ao_vendedor nesta resposta, com o que já sabe " +
+    "(motivo qualificado, ou o que couber), mesmo que falte troca ou pagamento" +
+    (convidou || !endereco ? "." : `, e na despedida, depois do encaminhamento, faça o convite para conhecer os carros na loja, com o endereço: ${endereco}.`);
 }

@@ -161,8 +161,14 @@ export const reescreverVendido = (rotulos: string[]) => "[aviso interno, não é
 const DIAS_SEM = ["dom", "seg", "ter", "qua", "qui", "sex", "sab"];
 const NOME_DIA_SEM: Record<string, string> = { dom: "domingo", seg: "segunda", ter: "terça", qua: "quarta", qui: "quinta", sex: "sexta", sab: "sábado" };
 export const MARCA_VISITA = "deixo anotado para o consultor confirmar com você";
-export function podeProporVisita(e: Partial<Encaminhamento> | null | undefined) {
+/* a pessoa já disse que não vem agora: está em outra cidade ou estado, viajando, só vem quando voltar, espera chegar um carro
+   que a loja não tem ("me dá um retorno quando tiver"). Jailson, 21/12/2026: "tô em Alagoas, só quando eu volta" recebeu
+   a proposta de "segunda às 10h ou às 16h"; o Nem pediu aviso de cabine simples e recebeu a mesma proposta. */
+export const naoVemAgora = (t: string) =>
+  /\b(s[oó]|somente|apenas) (quando|depois|semana que vem|m[eê]s que vem|ano que vem|em janeiro|no ano)|\bquando (eu )?(volt|retorn)|\b(t[oô]|to|estou|vou estar) (viajando|fora (da cidade|de (sp|s[aã]o paulo)))\b|\bmor(o|a) (longe|fora)\b|\boutr[oa] (cidade|estado)\b|\bn[aã]o (posso|consigo|vou conseguir|d[aá] (pra|para)|tenho como|consegue|pode) (ir|vir|passar)\b|\b(me )?(d[aá]|d[eê]|manda) (um )?retorno quando|\b(me )?avis(a|e) quando|\b(quando|assim que) (voc[eê]s? )?(tiver|tiverem|chegar|entrar)\b|\bme d[aá] (um )?retorno\b|\bantes de (vir|ir)\b|\bonline\b|\bsem previs/i.test(t);
+export function podeProporVisita(e: Partial<Encaminhamento> | null | undefined, falasDoLead: string[] = []) {
   if (!e) return false;
+  if (naoVemAgora(e.visita ?? "") || falasDoLead.some((t) => naoVemAgora(falaLimpa(t)))) return false;
   if (!["qualificado", "negociacao", "tempo_esgotado"].includes(e.motivo ?? "")) return false;
   if (/^O robô ficou indispon/i.test(e.resumo ?? "")) return false;
   /* já disse quando vem: o consultor só confirma */
@@ -389,6 +395,22 @@ const TEMAS: Record<string, { pergunta: RegExp; resposta: RegExp; nome: string }
 };
 type Msg = { autor: string; texto: string };
 
+/* A pessoa já respondeu a este tema? O ano solto ("Gol 2012") só conta como carro da troca se veio logo depois da pergunta
+   da troca e não é pergunta sobre o carro da loja: "Vc tem 2014 ou 16", "Qual valor do gol 2012" e "Qual km do gol 2017?"
+   contavam como troca respondida, a nota de não repetir sumia e a Bia perguntava da troca de novo (juiz de 22/12/2026). */
+const falaLimpa = (t: string) => t.replace(/\[[aá]udio do cliente:\s*([^\]]*)\]/gi, " $1 ").replace(/\[[^\]]*\]/g, " ").replace(/\S*\/\S*/g, "");
+export function respondeuTema(chave: string, historico: Msg[]) {
+  const tema = TEMAS[chave];
+  return historico.some((m, i) => {
+    if (m.autor !== "lead") return false;
+    const t = falaLimpa(m.texto);
+    if (!tema.resposta.test(t)) return false;
+    if (chave !== "troca" || /troca|tenho|n[aã]o tenho|meu carro|minha moto/i.test(t)) return true;
+    const antes = historico.slice(0, i).reverse().find((x) => x.autor === "robo")?.texto ?? "";
+    return (antes.match(/[^.!?]*\?/g) ?? []).some((q) => tema.pergunta.test(q)) && !/\?|\b(tem|t[eê]m|valor|pre[cç]o|quanto|km)\b/i.test(t);
+  });
+}
+
 export function notasDaConversa(historico: Msg[], endereco: string | null, primeiroNome: string | null): string[] {
   const notas: string[] = [];
   const robo = historico.filter((m) => m.autor === "robo");
@@ -403,7 +425,7 @@ export function notasDaConversa(historico: Msg[], endereco: string | null, prime
     const curta = historico.findIndex((m, i) => m.autor === "lead" && i > 0 && historico[i - 1].autor === "robo" && pergunta(historico[i - 1].texto) &&
       /^\s*(n|n[aã]o|nao tenho|n[aã]o tenho|nenhum[a]?|sim|s|tenho)\s*[.!]*\s*$/i.test(m.texto));
     if (curta >= 0) { notas.push(`A pessoa já respondeu sobre ${tema.nome}: "${historico[curta].texto.trim()}" (resposta à sua pergunta). Use isso e não pergunte de novo.`); continue; }
-    if (tema.resposta.test(falasDoLead)) continue;
+    if (respondeuTema(chave, historico)) continue;
     /* já perguntou duas vezes sem resposta: a triagem não insiste mais (troca perguntada 3 a 5 vezes, juiz de 22/12/2026) */
     if (robo.filter((m) => pergunta(m.texto)).length >= 2) { notas.push(`Você já perguntou sobre ${tema.nome} duas vezes e a pessoa não respondeu. Não pergunte mais nesta conversa; o consultor descobre.`); continue; }
     /* perguntou nas duas últimas mensagens e a resposta não veio: não insistir agora */
@@ -517,13 +539,30 @@ export function semPromessaAntesDaHora(texto: string, encaminhado: boolean) {
 /* pergunta da triagem feita na mensagem anterior e ainda sem resposta não volta na mensagem seguinte */
 export function semPerguntaRepetida(texto: string, historico: Msg[]) {
   const anterior = [...historico].reverse().find((m) => m.autor === "robo")?.texto ?? "";
-  const falasDoLead = historico.filter((m) => m.autor === "lead").map((m) => m.texto.replace(/\S*\/\S*/g, "")).join(" \n ");
-  const pendentes = Object.values(TEMAS).filter((t) =>
-    (anterior.match(/[^.!?]*\?/g) ?? []).some((q) => t.pergunta.test(q)) && !t.resposta.test(falasDoLead));
+  const pendentes = Object.entries(TEMAS).filter(([chave, t]) =>
+    (anterior.match(/[^.!?]*\?/g) ?? []).some((q) => t.pergunta.test(q)) && !respondeuTema(chave, historico)).map(([, t]) => t);
   if (!pendentes.length) return texto;
   const frases = texto.split(/(?<=[.!?])\s+/);
   const limpas = frases.filter((f) => !(f.trim().endsWith("?") && pendentes.some((t) => t.pergunta.test(f))));
   return (limpas.length ? limpas : frases).join(" ").trim();
+}
+
+/* Uma pergunta por mensagem (regra do prompt, quebrada em 6 de 56 mensagens no simulador de 22/12/2026, como "Algum deles
+   chamou sua atenção? Você tem carro na troca?"). Com duas ou mais perguntas, sai a da triagem (troca, pagamento), que fica
+   para a mensagem seguinte; se todas forem da triagem, fica só a primeira. */
+export function umaPerguntaSo(texto: string) {
+  const frases = texto.split(/(?<=[.!?])\s+/);
+  const ePergunta = (f: string) => f.trim().endsWith("?");
+  if (frases.filter(ePergunta).length < 2) return texto;
+  const daTriagem = (f: string) => [TEMAS.troca, TEMAS.pagamento].some((t) => t.pergunta.test(f));
+  const outras = frases.filter((f) => ePergunta(f) && !daTriagem(f));
+  let primeira = true;
+  const limpas = frases.filter((f) => {
+    if (!ePergunta(f) || !daTriagem(f)) return true;
+    if (outras.length) return false;
+    const fica = primeira; primeira = false; return fica;
+  });
+  return limpas.join(" ").trim();
 }
 
 /* Robô, inteligência artificial, assistente virtual ou atendimento automático só aparecem se o cliente perguntou
@@ -603,8 +642,8 @@ const polirSemLinks = (texto: string, historico: Msg[], encaminhado: boolean, no
     const semOi = texto.replace(/^\s*(oi|ol[aá]|bom dia|boa tarde|boa noite)\b[^.!?\n]{0,30}[!.]\s*/i, "").trim();
     if (semOi.length >= 12) texto = semOi[0].toUpperCase() + semOi.slice(1);
   }
-  return semNomeRepetido(semCorNaoPedida(semMencaoDeRobo(semPerguntaRepetida(semPromessaAntesDaHora(
-    semFrasesFeitas(semTravessao(texto), perguntouSeERobo), encaminhado), historico), historico), historico), historico, nome);
+  return semNomeRepetido(semCorNaoPedida(semMencaoDeRobo(umaPerguntaSo(semPerguntaRepetida(semPromessaAntesDaHora(
+    semFrasesFeitas(semTravessao(texto), perguntouSeERobo), encaminhado), historico)), historico), historico), historico, nome);
 };
 
 /* Nenhum link sai para o cliente (Kauan, 24/11/2026): as fotos vão como imagem. Link que o modelo escrever sai do texto, e

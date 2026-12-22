@@ -16,7 +16,8 @@ import { ligarLoja } from "./ligacao.ts";
 import { PRECOS } from "./conversa.ts";
 import { abertura, aberturaCurta, horariosDeVisita, MARCA_VISITA, mensagemDeVisita, nomeDeGente, notaVisitaProposta, podeProporVisita, reescreverVendido, notaDepoisDaPassagem, resumirParaConsultor, semONome, soConfirmacao, ondeContinua, despedidaPadrao, exigirConvite, notaDepoisDoConvite, PERGUNTA_INICIAL, notasDaConversa, polir, semAvisoRepetido, semLinks, visitaReal, type Encaminhamento, montarMensagens, type Resultado, rodarTurno } from "./conversa.ts";
 import { simular } from "./simulador.ts";
-import { notasDoAssunto } from "./assuntos.ts";
+import { eAVez, instantaneo } from "./vez.ts";
+import { notaDeSaida, notasDoAssunto } from "./assuntos.ts";
 import { chavePublica, enviarAvisos } from "./push.ts";
 import { descreverFoto, servicoDeAudio, textoDaMidia, transcreverAudio } from "./midia.ts";
 import { rotuloAudio, rotuloFoto } from "./rotulos.ts";
@@ -368,31 +369,26 @@ async function tratarMensagem(loja: Linha, msg: Linha, nomePerfil: string | null
 
   /* com o time já escrevendo, o robô fica quieto: a conversa é deles. Com número separado, o time fala por outro número:
      se o cliente voltar a escrever aqui, o robô lembra por onde o atendimento continua (no máximo a cada 30 minutos) */
-  if (conversa.primeira_acao_humana_em) return loja.numero_atendimento ? lembrarLead(loja, conversa) : undefined;
+  /* só o processamento da mensagem mais nova segue: duas mensagens no mesmo segundo mandavam o mesmo lembrete duas vezes
+     (o robô de outra empresa, 18/12/2026, três vezes em uma hora) */
+  const ultimaWaId = async () => (await admin.from("pa_mensagens").select("wa_id").eq("conversa_id", conversa.id).eq("autor", "lead")
+    .order("id", { ascending: false }).limit(1).single()).data?.wa_id;
+  const aVez = () => eAVez(msg.id, ultimaWaId, () => dormir(ESPERA_MS));
+  if (conversa.primeira_acao_humana_em) return loja.numero_atendimento && await aVez() ? lembrarLead(loja, conversa) : undefined;
   /* Passada ao consultor e ninguém do time respondeu ainda: a Bia segue ajudando o cliente (sem marcar como lida, para o
      aviso de não lida continuar no aplicativo) até alguém do time escrever. Primeiro dia no ar, 23/10/2026: clientes que
      voltaram a escrever depois da passagem ficaram horas sem resposta (Lucas: "um Onix ou um Polo, pra aplicativo"). */
   const depoisDaPassagem = conversa.estado === "encaminhada" || conversa.estado === "fila";
   /* quem pediu uma pessoa, ou veio por pós-venda, fornecedor, documento: a Bia não volta a conversar, só avisa */
-  if (depoisDaPassagem && ["pediu_pessoa", "fora_do_escopo", "midia"].includes(conversa.resumo?.motivo)) return lembrarLead(loja, conversa);
-  if (depoisDaPassagem) {
-    await dormir(ESPERA_MS);
-    const { data: ultima } = await admin.from("pa_mensagens").select("wa_id").eq("conversa_id", conversa.id).eq("autor", "lead")
-      .order("id", { ascending: false }).limit(1).single();
-    if (ultima?.wa_id !== msg.id) return;
-    return responder(loja, conversa.id, true);
-  }
+  if (depoisDaPassagem && ["pediu_pessoa", "fora_do_escopo", "midia"].includes(conversa.resumo?.motivo)) return await aVez() ? lembrarLead(loja, conversa) : undefined;
+  if (depoisDaPassagem) return await aVez() ? responder(loja, conversa.id, true) : undefined;
   /* só marca como lida a mensagem que a Bia vai responder: depois de passar ao consultor, a conversa fica com o aviso de
      não lida no aplicativo, que é por onde o time enxerga quem está esperando (primeiro dia no ar, 23/10/2026: três
      clientes escreveram depois da passagem e ninguém viu) */
   await marcarLida(loja.phone_number_id, msg.id);
 
   /* espera o lead terminar de digitar; se chegou mensagem mais nova, quem responde é o processamento dela */
-  await dormir(ESPERA_MS);
-  const { data: ultima } = await admin.from("pa_mensagens").select("wa_id").eq("conversa_id", conversa.id).eq("autor", "lead")
-    .order("id", { ascending: false }).limit(1).single();
-  if (ultima?.wa_id !== msg.id) return;
-
+  if (!await aVez()) return;
   await responder(loja, conversa.id);
 }
 
@@ -456,19 +452,20 @@ async function responder(loja: Linha, conversaId: string, depoisDaPassagem = fal
   const { data: conversa } = await admin.from("pa_conversas").select("*").eq("id", conversaId).single();
   if (!conversa || conversa.primeira_acao_humana_em) return;
   if (depoisDaPassagem ? !["encaminhada", "fila"].includes(conversa.estado) : conversa.estado !== "robo") return;
-  const [{ data: estoque }, { data: historico }, equipe, { data: anexos }] = await Promise.all([
+  /* a mensagem do cliente que este turno responde: se chegar outra enquanto a resposta é escrita, quem responde é o
+     processamento da mais nova, que já enxerga as duas (fim de semana de 24 e 25/10: duas respostas fora de ordem).
+     Anotada antes de ler o histórico (vez.ts). */
+  const ultimaDoLeadId = async () => (await admin.from("pa_mensagens").select("id").eq("conversa_id", conversaId).eq("autor", "lead")
+    .order("id", { ascending: false }).limit(1).single()).data?.id;
+  const { respondendo, historico: lidos } = await instantaneo(ultimaDoLeadId, () => Promise.all([
     admin.from("pa_veiculos").select("*").eq("loja_id", loja.id).order("titulo"),
     admin.from("pa_mensagens").select("autor, texto").eq("conversa_id", conversaId).in("autor", ["lead", "robo"]).order("id"),
     nomesDaEquipe(loja.id),
     admin.from("pa_mensagens").select("anexo").eq("conversa_id", conversaId).not("anexo", "is", null),
-  ]);
+  ]));
+  const [{ data: estoque }, { data: historico }, equipe, { data: anexos }] = lidos;
   const veiculos = (estoque ?? []) as Veiculo[];
   const ficha = veiculos.find((v) => v.id === conversa.veiculo_id) ?? null;
-  /* a mensagem do cliente que este turno responde: se chegar outra enquanto a resposta é escrita, quem responde é o
-     processamento da mais nova, que já enxerga as duas (fim de semana de 24 e 25/10: duas respostas fora de ordem) */
-  const ultimaDoLeadId = async () => (await admin.from("pa_mensagens").select("id").eq("conversa_id", conversaId).eq("autor", "lead")
-    .order("id", { ascending: false }).limit(1).single()).data?.id;
-  const respondendo = await ultimaDoLeadId();
   /* depois da passagem, "ok", "obrigada" e "👍" não pedem resposta: a Bia não fecha a conversa de novo a cada agradecimento */
   if (depoisDaPassagem && soConfirmacao(historico ?? [])) return;
   /* a abertura já saiu se a Bia já escreveu nesta conversa: o turno que a mandou pode ter parado antes da resposta, porque
@@ -478,13 +475,15 @@ async function responder(loja: Linha, conversaId: string, depoisDaPassagem = fal
   const textoAnuncio = conversa.origem === "Tráfego Pago" && !ficha ? conversa.origem_detalhe?.referral?.body ?? conversa.origem_detalhe?.veiculo_texto ?? null : null;
   const vendidos = textoAnuncio ? conferirAnuncio(textoAnuncio, veiculos).vendidos : [];
   const ultimaDaBia = [...(historico ?? [])].reverse().find((m) => m.autor === "robo")?.texto ?? "";
+  /* a pessoa está saindo ("ok obrigado"): encaminha já, com o convite na despedida (assuntos.ts) */
+  const saida = depoisDaPassagem ? null : notaDeSaida(historico ?? [], loja.endereco);
   const messages = montarMensagens(historico ?? [], contextoTurno({
     agora: agoraSP(), horario: situacaoHorario(loja.horario ?? {}, new Date(), loja).texto, canal: conversa.origem,
     veiculoAnuncio: conversa.origem_detalhe?.veiculo_texto ?? null, ficha, primeiroTurno, nome: conversa.lead_nome,
     notas: [...notasDaConversa(historico ?? [], loja.endereco, primeiroNome(conversa.lead_nome) || null), ...[notaDeCor(historico ?? [], veiculos)].filter((n): n is string => !!n),
       ...[notaDoAnuncio(textoAnuncio, veiculos)].filter((n): n is string => !!n),
       ...(depoisDaPassagem ? [] : [notaDoTeto(historico ?? [], veiculos)].filter((n): n is string => !!n)),
-      ...notasDoAssunto(historico ?? [], loja, depoisDaPassagem),
+      ...notasDoAssunto(historico ?? [], loja, depoisDaPassagem), ...(saida ? [saida] : []),
       ...(depoisDaPassagem ? [notaDepoisDaPassagem(conversa.estado === "fila")] : [notaDepoisDoConvite(historico ?? [], loja.endereco)].filter((n): n is string => !!n)),
       ...(depoisDaPassagem && ultimaDaBia.includes(MARCA_VISITA) ? [notaVisitaProposta] : [])],
   }));
@@ -500,7 +499,7 @@ async function responder(loja: Linha, conversaId: string, depoisDaPassagem = fal
   try {
     const turno = await rodarTurno({
       cliente: anthropic(), modelo: loja.modelo, sistema: promptSistema({ ...loja, equipe } as Loja, veiculos), messages,
-      validar: depoisDaPassagem ? undefined : exigirConvite(historico ?? [], loja.endereco),
+      validar: depoisDaPassagem || saida ? undefined : exigirConvite(historico ?? [], loja.endereco),
       cobrarEncaminhamento: !depoisDaPassagem && !!notaDepoisDoConvite(historico ?? [], loja.endereco),
       conferir: vendidos.length ? (t) => citaVendido(t, vendidos) ? reescreverVendido(vendidos.map((v) => v.rotulo)) : null : undefined,
       aoPedirFotos: (carro) => {
@@ -561,10 +560,14 @@ async function responder(loja: Linha, conversaId: string, depoisDaPassagem = fal
     /* a apresentação vai num balão e a resposta em outro, como uma pessoa escreveria no WhatsApp */
     const oi = loja.aviso_inicial || abertura({ loja: loja.nome, assistente: loja.nome_assistente, nomeDoLead: conversa.lead_nome, curta: aberturaCurta(motivo) });
     if (await timeEscreveu(conversaId)) return;
-    await enviarTexto(loja.phone_number_id, conversa.lead_wa, oi);
-    await admin.from("pa_mensagens").insert({ conversa_id: conversaId, autor: "robo", texto: oi });
-    /* a primeira resposta é a abertura: marca já, para um turno seguinte não cumprimentar de novo */
-    await admin.from("pa_conversas").update({ respondido_robo_em: new Date().toISOString() }).eq("id", conversaId).is("respondido_robo_em", null);
+    /* a primeira resposta é a abertura: reivindica antes de mandar, para um turno em paralelo não cumprimentar de novo
+       (Raphael, 22/12/2026: duas apresentações com 3 s de diferença). Quem não conseguiu reivindicar segue sem a abertura. */
+    const { data: minha } = await admin.from("pa_conversas").update({ respondido_robo_em: new Date().toISOString() }).eq("id", conversaId)
+      .is("respondido_robo_em", null).select("id");
+    if (minha?.length) {
+      await enviarTexto(loja.phone_number_id, conversa.lead_wa, oi);
+      await admin.from("pa_mensagens").insert({ conversa_id: conversaId, autor: "robo", texto: oi });
+    }
   }
 
   if (!encaminhado && (await ultimaDoLeadId()) !== respondendo) return;
@@ -766,6 +769,11 @@ async function proporVisita(loja: Linha, conversa: Linha) {
   if (agora?.primeira_acao_humana_em) return;
   const historico = (msgs ?? []) as Linha[];
   if (historico.some((m) => m.autor === "robo" && (m.texto ?? "").includes(MARCA_VISITA))) return;
+  /* a pessoa já disse que não vem agora (em outro estado, viajando, espera chegar um carro): não propõe horário */
+  if (!podeProporVisita(conversa.resumo as Encaminhamento | null, historico.filter((m) => m.autor === "lead").map((m) => String(m.texto ?? "")))) {
+    await admin.from("pa_mensagens").insert({ conversa_id: conversa.id, autor: "sistema", texto: "proposta de visita não enviada: o cliente disse que não vem agora" });
+    return;
+  }
   const ultimaDoLead = [...historico].reverse().find((m) => m.autor === "lead");
   if (!ultimaDoLead || Date.now() - new Date(ultimaDoLead.criado_em).getTime() > JANELA_MS) {
     await admin.from("pa_mensagens").insert({ conversa_id: conversa.id, autor: "sistema", texto: "proposta de visita não enviada: o cliente escreveu há mais de 24 horas" });

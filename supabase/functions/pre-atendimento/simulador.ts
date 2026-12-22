@@ -4,7 +4,7 @@
 import type Anthropic from "npm:@anthropic-ai/sdk";
 import { abertura, aberturaCurta, notaDepoisDaPassagem, reescreverVendido, ondeContinua, despedidaPadrao, exigirConvite, notaDepoisDoConvite, PERGUNTA_INICIAL, notasDaConversa, polir, semAvisoRepetido, semLinks, visitaReal, type Encaminhamento, montarMensagens, rodarTurno } from "./conversa.ts";
 import { pessoaPedida } from "./rodizio.ts";
-import { notasDoAssunto } from "./assuntos.ts";
+import { notaDeSaida, notasDoAssunto } from "./assuntos.ts";
 import { type Lote, pedirFotos, rotuloFotos } from "./fotos.ts";
 import { agoraSP, citaVendido, conferirAnuncio, contextoTurno, notaDeCor, notaDoAnuncio, notaDoTeto, type Loja, promptSistema, situacaoHorario, type Veiculo } from "./prompt.ts";
 
@@ -51,13 +51,14 @@ export async function simular(
       historico.push({ autor: "lead", texto: msg });
       const depois = c.passada_antes_do_turno != null && i >= c.passada_antes_do_turno;
       const horario = situacaoHorario(loja.horario ?? {}, quando, loja);
+      const saida = depois ? null : notaDeSaida(historico, loja.endereco);
       const messages = montarMensagens(historico, contextoTurno({
         agora: agoraSP(quando), horario: horario.texto, canal: c.canal ?? "Não identificado",
         veiculoAnuncio: veiculoTexto, ficha, primeiroTurno: i === 0, nome: c.lead_nome ?? null,
         notas: [...notasDaConversa(historico, loja.endereco, (c.lead_nome ?? "").trim().split(/\s+/)[0] || null), ...[notaDeCor(historico, estoque)].filter((n): n is string => !!n),
           ...[notaDoAnuncio(textoAnuncio, estoque)].filter((n): n is string => !!n),
           ...(depois ? [] : [notaDoTeto(historico, estoque)].filter((n): n is string => !!n)),
-          ...notasDoAssunto(historico, loja, depois),
+          ...notasDoAssunto(historico, loja, depois), ...(saida ? [saida] : []),
           ...(depois ? [notaDepoisDaPassagem(false)] : [notaDepoisDoConvite(historico, loja.endereco)].filter((n): n is string => !!n))],
       }));
       if (!messages) break;
@@ -66,7 +67,7 @@ export async function simular(
         const t = await rodarTurno({
           cliente, modelo: loja.modelo, esforco: loja.esforco, sistema, messages,
           aoPedirFotos: (carro) => { const r = pedirFotos(estoque, carro, jaEnviadas); if (r.lote) lotes.push(r.lote); return r.paraModelo; },
-          validar: depois ? undefined : exigirConvite(historico, loja.endereco),
+          validar: depois || saida ? undefined : exigirConvite(historico, loja.endereco),
           cobrarEncaminhamento: !depois && !!notaDepoisDoConvite(historico, loja.endereco),
           conferir: vendidos.length ? (t) => citaVendido(t, vendidos) ? reescreverVendido(vendidos.map((v) => v.rotulo)) : null : undefined,
           aoEncaminhar: async (e) => {
